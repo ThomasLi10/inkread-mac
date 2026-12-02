@@ -208,18 +208,19 @@ struct CommandPalette: View {
 
 /// Use the native field editor's command delegate so arrow keys and Return are
 /// reliable while typing. IME composition retains those keys for Chinese input.
-private struct PaletteSearchField: NSViewRepresentable {
+struct PaletteSearchField: NSViewRepresentable {
     @Binding var text: String
     var move: (Int) -> Void
     var submit: () -> Void
     var dismiss: () -> Void
+    var placeholder = "搜索命令…"
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> PaletteSearchControl {
         let field = PaletteSearchControl()
         field.delegate = context.coordinator
-        field.placeholderString = "搜索命令…"
+        field.placeholderString = placeholder
         field.font = .systemFont(ofSize: 15)
         field.textColor = .labelColor
         field.isBordered = false
@@ -233,7 +234,7 @@ private struct PaletteSearchField: NSViewRepresentable {
             cell.searchButtonCell = nil
             cell.cancelButtonCell = nil
         }
-        field.setAccessibilityLabel("搜索命令")
+        field.setAccessibilityLabel(placeholder.replacingOccurrences(of: "…", with: ""))
         field.setAccessibilityHelp("输入关键词筛选，使用上下方向键选择，回车执行，Escape 关闭。")
         return field
     }
@@ -268,7 +269,7 @@ private struct PaletteSearchField: NSViewRepresentable {
     }
 }
 
-private final class PaletteSearchControl: NSSearchField {
+final class PaletteSearchControl: NSSearchField {
     private var requestedInitialFocus = false
 
     override func viewDidMoveToWindow() {

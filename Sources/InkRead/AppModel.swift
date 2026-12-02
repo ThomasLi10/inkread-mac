@@ -4,6 +4,7 @@ import PDFKit
 import UniformTypeIdentifiers
 import Combine
 import InkReadCore
+import InkReadPDF
 import CodexBridge
 
 @MainActor
@@ -49,6 +50,7 @@ final class AppModel {
     var showNavigation = true
     var showInspector = true
     var showCommandPalette = false
+    var showLibrarySearch = false
     var navigationTab = 1
     var showPDFSearch = false
     var pdfSearchQuery = "" {
@@ -130,6 +132,10 @@ final class AppModel {
     var quickLookups = UserDefaults.standard.object(forKey: "quickLookups") as? Bool ?? true {
         didSet { UserDefaults.standard.set(quickLookups, forKey: "quickLookups") }
     }
+    /// Progress of the background OCR of a scanned book, shown in the status bar.
+    var ocrStatus: String?
+    @ObservationIgnored var ocrTask: Task<Void, Never>?
+    @ObservationIgnored var ocrBookID: UUID?
     /// Set after the first lookup; later English selections warm the lookup process.
     @ObservationIgnored var translationUsed = false
     @ObservationIgnored var featureTask: Task<Void, Never>?
@@ -226,16 +232,20 @@ final class AppModel {
                     restoreSelection()
                     let workspace = store.workspaceURL(for: book)
                     let pdfURL = store.pdfURL(for: book)
-                    try await Task.detached(priority: .utility) {
+                    let scannedPages = try await Task.detached(priority: .utility) {
                         try Self.buildReadingContext(pdfURL: pdfURL, workspace: workspace, title: book.title)
                     }.value
                     notice = "已导入《\(book.title)》，\(book.pageCount) 页"
+                    if scannedPages > 0 { recognizeScannedPages(of: book) }
                 } catch { report(error, prefix: "导入失败") }
             }
         }
     }
 
-    nonisolated static func buildReadingContext(pdfURL: URL, workspace: URL, title: String) throws {
+    /// Writes BOOK.md and one text file per page; returns how many pages are
+    /// scanned (no usable text layer). Stored OCR text takes their place.
+    @discardableResult
+    nonisolated static func buildReadingContext(pdfURL: URL, workspace: URL, title: String) throws -> Int {
         let fm = FileManager.default
         let pagesURL = workspace.appendingPathComponent("pages", isDirectory: true)
         try fm.createDirectory(at: pagesURL, withIntermediateDirectories: true)
@@ -254,14 +264,27 @@ final class AppModel {
             }
             appendOutline(outline, depth: 0)
         }
+        var scanned = 0
         for index in 0..<pdf.pageCount {
             guard let page = pdf.page(at: index) else { continue }
             let text = page.string ?? ""
-            let contents = "PDF 第 \(index + 1) 页；原始页标签：\(page.label ?? String(index + 1))\n\n" + (text.isEmpty ? "本页没有可提取文字，可能是扫描页。请使用用户提供的页面截图。" : text)
+            let label = page.label ?? String(index + 1)
+            let contents: String
+            if ScannedPageOCR.needsOCR(page) {
+                scanned += 1
+                if let lines = ScannedPageOCR.loadLines(bookDirectory: workspace, pageIndex: index), !lines.isEmpty {
+                    contents = "PDF 第 \(index + 1) 页；原始页标签：\(label)（扫描页，文字由 OCR 识别，可能有误）\n\n" + lines.map(\.text).joined(separator: "\n")
+                } else {
+                    contents = "PDF 第 \(index + 1) 页；原始页标签：\(label)\n\n" + (text.isEmpty ? "本页没有可提取文字，可能是扫描页。请使用用户提供的页面截图。" : text)
+                }
+            } else {
+                contents = "PDF 第 \(index + 1) 页；原始页标签：\(label)\n\n" + text
+            }
             let file = pagesURL.appendingPathComponent(String(format: "page-%04d.txt", index + 1))
             try contents.write(to: file, atomically: true, encoding: .utf8)
         }
         try table.write(to: workspace.appendingPathComponent("BOOK.md"), atomically: true, encoding: .utf8)
+        return scanned
     }
 
     func restoreSelection() {
@@ -520,7 +543,7 @@ final class AppModel {
             do {
                 if !FileManager.default.fileExists(atPath: workspace.appendingPathComponent("BOOK.md").path) {
                     let source = store.pdfURL(for: book)
-                    try await Task.detached { try Self.buildReadingContext(pdfURL: source, workspace: workspace, title: book.title) }.value
+                    _ = try await Task.detached { try Self.buildReadingContext(pdfURL: source, workspace: workspace, title: book.title) }.value
                 }
                 let answer = try await self.codex.respond(threadID: nil, prompt: input, imageURL: nil, imageURLs: imageURLs, workspaceURL: workspace,
                     model: generationModel, effort: generationEffort,
@@ -726,6 +749,7 @@ final class AppModel {
         }
         responseTask?.cancel()
         featureTask?.cancel()
+        ocrTask?.cancel()
         closeTranslation()
         modelListTask?.cancel()
         catalogClient.shutdown()

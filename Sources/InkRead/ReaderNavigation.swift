@@ -1,6 +1,7 @@
 import Foundation
 import PDFKit
 import InkReadCore
+import InkReadPDF
 
 struct ReaderCommand: Equatable {
     enum Action: Equatable {
@@ -77,10 +78,29 @@ enum ReaderDocumentIndex {
 struct ReaderSearchMatch: Sendable {
     var hit: ReaderSearchHit
     /// UTF-16 range belongs to the text of this hit's page, never a UI PDF object.
-    var range: NSRange
+    /// Nil for a line found by OCR on a scanned page, which has no text to select;
+    /// the hit's rectangle marks it instead.
+    var range: NSRange?
 }
 
 enum ReaderDocumentSearch {
+    /// Where `query` first occurs on one page, from the text layer or else from
+    /// stored OCR lines. Used to land on a library search result.
+    nonisolated static func rects(of query: String, url: URL, pageIndex: Int) -> [PageRect] {
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        guard !query.isEmpty, let document = PDFDocument(url: url), !document.isLocked,
+              let page = document.page(at: pageIndex) else { return [] }
+        let text = (page.string ?? "") as NSString
+        let range = text.range(of: query, options: options)
+        if range.location != NSNotFound, let selection = page.selection(for: range) {
+            return selection.selectionsByLine().map { $0.bounds(for: page) }
+                .filter { !$0.isNull && !$0.isEmpty }.map { PageRect($0) }
+        }
+        let line = ScannedPageOCR.loadLines(bookDirectory: url.deletingLastPathComponent(), pageIndex: pageIndex)?
+            .first { $0.text.range(of: query, options: options) != nil }
+        return line.map { [$0.rect] } ?? []
+    }
+
     /// Run on a detached task. Each search owns its own PDFDocument, and only
     /// value types cross back to the main actor. Results are capped at 200;
     /// reaching that limit does not claim an exact total for the whole book.
@@ -107,7 +127,20 @@ enum ReaderDocumentSearch {
                 pageString = page.string ?? ""
                 cache.store(pageString, for: key, page: pageIndex)
             }
-            guard !pageString.isEmpty else { continue }
+            if pageString.trimmingCharacters(in: .whitespacesAndNewlines).count < ScannedPageOCR.minimumTextLength {
+                for line in ScannedPageOCR.loadLines(bookDirectory: url.deletingLastPathComponent(), pageIndex: pageIndex) ?? [] {
+                    guard !Task.isCancelled else { return }
+                    guard line.text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil else { continue }
+                    let hit = ReaderSearchHit(pageIndex: pageIndex, pageLabel: page.label ?? String(pageIndex + 1),
+                                              text: line.text, rects: [line.rect])
+                    matches.append(ReaderSearchMatch(hit: hit, range: nil))
+                    if matches.count >= limit { await onBatch(matches); return }
+                }
+            }
+            guard !pageString.isEmpty else {
+                if matches.count != lastReportedCount { await onBatch(matches); lastReportedCount = matches.count }
+                continue
+            }
             let text = pageString as NSString
             var start = 0
             while start < text.length {

@@ -84,6 +84,34 @@ final class LibraryStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testExportBundleCarriesImagesAndPDFsWithRelativeLinks() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let store = try LibraryStore(rootURL: fixture.root)
+        let book = try await store.importPDF(from: fixture.pdf, title: "统计学习: 第二版", pageCount: 3)
+        let image = try store.saveImage(Data([137, 80, 78, 71]), for: book)
+        let anchor = SourceAnchor(documentID: book.id, pageIndex: 1, rects: [PageRect(x: 1, y: 2, width: 3, height: 4)],
+                                  selectedText: "偏差与方差", imageRelativePath: image)
+        try store.upsert(Note(documentID: book.id, title: "图解", body: "看图", anchors: [anchor]))
+        let folder = fixture.directory.appendingPathComponent("导出", isDirectory: true)
+        let markdownURL = try store.exportBundle(for: book, to: folder, includePDF: true, annotatedPDF: Data("annotated".utf8))
+
+        let markdown = try String(contentsOf: markdownURL, encoding: .utf8)
+        let imageName = (image as NSString).lastPathComponent
+        XCTAssertEqual(markdownURL.lastPathComponent, "统计学习- 第二版-读书笔记.md")
+        XCTAssertTrue(markdown.contains("](images/\(imageName))"))
+        XCTAssertTrue(markdown.contains("-%E6%89%B9%E6%B3%A8.pdf#page=2"), "links the annotated copy, percent-encoded")
+        XCTAssertFalse(markdown.contains("file://"), "nothing points back into the library")
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("images/\(imageName)")), Data([137, 80, 78, 71]))
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("统计学习- 第二版.pdf")), try Data(contentsOf: fixture.pdf))
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("统计学习- 第二版-批注.pdf")), Data("annotated".utf8))
+        XCTAssertThrowsError(try store.exportBundle(for: book, to: folder, includePDF: false, annotatedPDF: nil),
+                             "an existing folder is never overwritten")
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.directory.path).filter { $0.hasPrefix(".inkread-export") }
+        XCTAssertTrue(leftovers.isEmpty)
+    }
+
+    @MainActor
     func testIdenticalContentsAreDeduplicatedAcrossPathsAndRestarts() async throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }

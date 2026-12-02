@@ -23,10 +23,15 @@ struct InkReadApp: App {
                 Button("导出本书笔记…", action: model.exportNotes)
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                     .disabled(model.selectedBook == nil)
+                Button("导出笔记包（含图片与 PDF）…", action: model.exportNotesBundle)
+                    .keyboardShortcut("e", modifiers: [.command, .option, .shift])
+                    .disabled(model.selectedBook == nil)
             }
             CommandMenu("工作台") {
                 Button("命令面板") { model.showCommandPalette.toggle() }.keyboardShortcut("k")
                 Button("查找 PDF 原文", action: model.openPDFSearch).keyboardShortcut("f").disabled(model.selectedBook == nil)
+                Button("搜索全部书籍") { model.showCommandPalette = false; model.showLibrarySearch.toggle() }
+                    .keyboardShortcut("f", modifiers: [.command, .option])
                 Button("下一处匹配") { model.performReader(.nextMatch) }.keyboardShortcut("g")
                 Button("上一处匹配") { model.performReader(.previousMatch) }.keyboardShortcut("g", modifiers: [.command, .shift])
                 Divider()

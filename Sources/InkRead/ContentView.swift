@@ -43,6 +43,12 @@ struct ContentView: View {
                     CommandPalette(commands: commands) { model.showCommandPalette = false }.padding(.top, 72)
                 }
             }
+            if model.showLibrarySearch {
+                ZStack(alignment: .top) {
+                    Color.black.opacity(0.16).ignoresSafeArea().onTapGesture { model.showLibrarySearch = false }
+                    LibrarySearchPanel(model: model).padding(.top, 72)
+                }
+            }
         }
         .onChange(of: model.selectedBookID) { _, _ in model.restoreSelection() }
         .onChange(of: model.showPDFSearch) { _, show in
@@ -90,9 +96,12 @@ struct ContentView: View {
             Menu {
                 Button("导入 PDF…", action: model.choosePDFs).disabled(model.isBusy)
                 Button("导出本书笔记…", action: model.exportNotes).disabled(model.selectedBook == nil)
+                Button("导出笔记包（含图片与 PDF）…", action: model.exportNotesBundle).disabled(model.selectedBook == nil)
                 Button("修订标签…", action: model.openTagsEditor).disabled(model.selectedBook == nil)
                 Button("疑问与术语手册") { model.openKnowledge(.questions) }.disabled(model.selectedBook == nil)
                 if let book = model.selectedBook {
+                    Button("识别扫描页文字（OCR）") { model.recognizeScannedPages(of: book, manual: true) }
+                        .disabled(model.ocrStatus != nil)
                     Button("重命名书籍…") { model.renameBook(book) }.disabled(model.isBusy)
                     Button("在 Finder 中显示 PDF") {
                         if let url = model.store?.pdfURL(for: book) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -108,6 +117,7 @@ struct ContentView: View {
         var items = [
             WorkbenchCommand(id: "import", title: "导入 PDF…", subtitle: "打开一本书或论文 Import", systemImage: "plus", shortcut: "⌘O", perform: model.choosePDFs),
             WorkbenchCommand(id: "search", title: "查找 PDF 原文", subtitle: "全文搜索 Find Search", systemImage: "magnifyingglass", shortcut: "⌘F", perform: model.openPDFSearch),
+            WorkbenchCommand(id: "librarySearch", title: "搜索全部书籍", subtitle: "笔记、讨论、术语、批注和原文 Search library", systemImage: "text.magnifyingglass", shortcut: "⌥⌘F") { model.showLibrarySearch = true },
             WorkbenchCommand(id: "outline", title: "打开目录", subtitle: "章节导航 Contents Outline", systemImage: "list.bullet.indent", shortcut: "⇧⌘O", perform: model.openOutline),
             WorkbenchCommand(id: "focus", title: model.focusMode ? "退出专注阅读" : "进入专注阅读", subtitle: "收起两侧面板 Focus", systemImage: "viewfinder", shortcut: "⇧⌘F", perform: model.toggleFocusMode),
             WorkbenchCommand(id: "library", title: "打开书库", subtitle: "切换书籍 Library", systemImage: "books.vertical", shortcut: nil) { model.showNavigation = true; model.navigationTab = 0 },
@@ -121,7 +131,11 @@ struct ContentView: View {
                 WorkbenchCommand(id: "fitWidth", title: "PDF 适合宽度", subtitle: "随阅读区域宽度调整 Fit width", systemImage: "arrow.left.and.right", shortcut: "⌘1") { model.performReader(.fitWidth) },
                 WorkbenchCommand(id: "fitPage", title: "PDF 整页显示", subtitle: "Fit page", systemImage: "doc", shortcut: "⌘2") { model.performReader(.fitPage) },
                 WorkbenchCommand(id: "actual", title: "PDF 实际大小", subtitle: "100% Actual size", systemImage: "1.magnifyingglass", shortcut: "⌘0") { model.performReader(.actualSize) },
-                WorkbenchCommand(id: "export", title: "导出本书笔记…", subtitle: "Markdown Export", systemImage: "square.and.arrow.up", shortcut: "⇧⌘E", perform: model.exportNotes)
+                WorkbenchCommand(id: "export", title: "导出本书笔记…", subtitle: "Markdown Export", systemImage: "square.and.arrow.up", shortcut: "⇧⌘E", perform: model.exportNotes),
+                WorkbenchCommand(id: "exportBundle", title: "导出笔记包…", subtitle: "Markdown、图片和带批注的 PDF，可带走 Export bundle", systemImage: "shippingbox", shortcut: "⌥⇧⌘E", perform: model.exportNotesBundle),
+                WorkbenchCommand(id: "ocr", title: "识别扫描页文字", subtitle: "系统 OCR，离线识别中英文 Scan text recognition", systemImage: "text.viewfinder", shortcut: nil) {
+                    if let book = model.selectedBook { model.recognizeScannedPages(of: book, manual: true) }
+                }
             ]
         }
         if model.selectedBook != nil {
@@ -563,6 +577,10 @@ struct StatusBar: View {
                 Text(model.isGenerating ? model.activity : model.isImporting ? "建立原文索引…" : model.notice.isEmpty ? "本地书库 · 自动保存" : model.notice)
                     .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 12)
+                if let ocr = model.ocrStatus {
+                    ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 10, height: 10)
+                    Text(ocr).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                }
                 if let chapter = model.currentChapter { Text(chapter.title).font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1) }
                 if let book = model.selectedBook {
                     Text("\(model.pageNumber) / \(book.pageCount)").font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary)

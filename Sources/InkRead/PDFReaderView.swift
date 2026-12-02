@@ -2,6 +2,7 @@ import AppKit
 import PDFKit
 import SwiftUI
 import InkReadCore
+import InkReadPDF
 
 struct ReaderSelection {
     var pageIndex: Int
@@ -472,13 +473,22 @@ struct PDFReaderView: NSViewRepresentable {
 
         private func selectMatch(at index: Int) {
             guard searchMatches.indices.contains(index), let reader,
-                  let page = reader.document?.page(at: searchMatches[index].hit.pageIndex),
-                  let selection = page.selection(for: searchMatches[index].range) else { return }
-            activeMatchIndex = index
-            selection.color = NSColor.systemOrange.withAlphaComponent(0.65)
-            internally {
-                reader.setCurrentSelection(selection, animate: true)
-                reader.go(to: selection)
+                  let page = reader.document?.page(at: searchMatches[index].hit.pageIndex) else { return }
+            let match = searchMatches[index]
+            if let range = match.range {
+                guard let selection = page.selection(for: range) else { return }
+                activeMatchIndex = index
+                selection.color = NSColor.systemOrange.withAlphaComponent(0.65)
+                internally {
+                    reader.setCurrentSelection(selection, animate: true)
+                    reader.go(to: selection)
+                }
+            } else {
+                // An OCR line on a scanned page has no text layer to select.
+                guard let rect = match.hit.rects.first?.cgRect else { return }
+                activeMatchIndex = index
+                internally { reader.go(to: rect.insetBy(dx: -16, dy: -24), on: page) }
+                reader.flash(page: page, rectangles: match.hit.rects.map(\.cgRect))
             }
             visibleHighlightSignature = ""
             scheduleSearchHighlights()
@@ -505,8 +515,8 @@ struct PDFReaderView: NSViewRepresentable {
             // other page text never needs decoding on the UI thread for search.
             reader.highlightedSelections = searchMatches.compactMap { match in
                 guard visibleIndices.contains(match.hit.pageIndex),
-                      let page = document.page(at: match.hit.pageIndex),
-                      let selection = page.selection(for: match.range) else { return nil }
+                      let page = document.page(at: match.hit.pageIndex), let range = match.range,
+                      let selection = page.selection(for: range) else { return nil }
                 selection.color = NSColor.systemYellow.withAlphaComponent(0.45)
                 return selection
             }
@@ -923,32 +933,8 @@ final class SelectionPDFView: PDFView {
         defer { managedHighlights[highlight.id] = (highlight, added) }
         guard let page = document?.page(at: highlight.pageIndex) else { return }
         let style: ReadingAnnotation.Style = highlight.isRegion ? .box : highlight.style
-        let color = NSColor.readerHex(highlight.colorHex)
-            .withAlphaComponent(style == .highlight ? 0.35 : 1)
         for rect in highlight.rects where rect.width > 0 && rect.height > 0 {
-            let subtype: PDFAnnotationSubtype
-            switch style {
-            case .highlight: subtype = .highlight
-            case .underline: subtype = .underline
-            case .box: subtype = .square
-            }
-            let annotation = PDFAnnotation(bounds: rect.cgRect,
-                forType: subtype, withProperties: nil)
-            annotation.color = color
-            if style == .box {
-                annotation.interiorColor = nil
-                let border = PDFBorder()
-                border.lineWidth = 1.5
-                annotation.border = border
-            } else {
-                // PDFKit's native markup quads use a Z order relative to
-                // the annotation origin, preserving each selected text line.
-                annotation.quadrilateralPoints = [
-                    NSValue(point: NSPoint(x: 0, y: rect.height)),
-                    NSValue(point: NSPoint(x: rect.width, y: rect.height)),
-                    NSValue(point: .zero), NSValue(point: NSPoint(x: rect.width, y: 0))
-                ]
-            }
+            let annotation = PDFMarkup.annotation(rect: rect.cgRect, style: style, color: .inkReadHex(highlight.colorHex))
             annotation.userName = "InkRead"
             annotation.setValue(highlight.id.uuidString, forAnnotationKey: .name)
             page.addAnnotation(annotation)
@@ -1031,22 +1017,5 @@ private final class ReaderOverlayView: NSView {
             path.setLineDash([5, 3], count: 2, phase: 0)
             path.stroke()
         }
-    }
-}
-
-private extension PageRect {
-    init(_ rect: CGRect) {
-        self.init(x: rect.origin.x, y: rect.origin.y, width: rect.width, height: rect.height)
-    }
-    var cgRect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
-}
-
-private extension NSColor {
-    static func readerHex(_ string: String) -> NSColor {
-        let cleaned = string.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-        guard cleaned.count == 6, let value = UInt32(cleaned, radix: 16) else { return .systemYellow }
-        return NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255,
-                       green: CGFloat((value >> 8) & 255) / 255,
-                       blue: CGFloat(value & 255) / 255, alpha: 1)
     }
 }

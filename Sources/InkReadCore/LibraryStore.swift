@@ -369,31 +369,104 @@ public final class LibraryStore {
         try commit(next)
     }
 
+    /// Where exported Markdown points for a PDF page and for a selection image.
+    private struct ExportLinks {
+        var pdf: (Book, Int?) -> String?
+        var image: (String) -> String?
+    }
+
+    /// A single Markdown file whose links point into this Mac's library.
     public func exportMarkdown(for book: Book, to url: URL) throws {
+        let links = ExportLinks(
+            pdf: { [unowned self] target, page in
+                self.pdfURL(for: target).absoluteString + (page.map { "#page=\($0 + 1)" } ?? "") },
+            image: { [unowned self] path in self.assetURL(relativePath: path).absoluteString })
+        try Data(markdownExport(for: book, links: links).utf8).write(to: url, options: .atomic)
+    }
+
+    /// A folder that travels: Markdown with relative links, every image it
+    /// shows, and optionally the original PDF and an annotated copy. It is
+    /// assembled beside the destination and moved into place only when complete.
+    @discardableResult
+    public func exportBundle(for book: Book, to folder: URL, includePDF: Bool, annotatedPDF: Data?) throws -> URL {
+        guard let current = books.first(where: { $0.id == book.id }) else { throw LibraryStoreError.missingBook(book.id) }
+        guard !fileManager.fileExists(atPath: folder.path) else {
+            throw LibraryStoreError.invalidLibrary("导出位置已有同名文件夹")
+        }
+        let base = Self.exportFileName(current.title)
+        let pdfName = includePDF ? base + ".pdf" : nil
+        let annotatedName = annotatedPDF == nil ? nil : base + "-批注.pdf"
+        let linkedPDF = (annotatedName ?? pdfName)?.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+        var images: [String] = []
+        var seen = Set<String>()
+        let links = ExportLinks(
+            pdf: { target, page in
+                guard target.id == current.id, let linkedPDF else { return nil }
+                return linkedPDF + (page.map { "#page=\($0 + 1)" } ?? "")
+            },
+            image: { path in
+                if seen.insert(path).inserted { images.append(path) }
+                return "images/" + (path as NSString).lastPathComponent
+            })
+        let text = try markdownExport(for: current, links: links)
+        let staging = folder.deletingLastPathComponent()
+            .appendingPathComponent(".inkread-export-\(UUID().uuidString)", isDirectory: true)
+        let markdownName = base + "-读书笔记.md"
+        do {
+            let imagesURL = staging.appendingPathComponent("images", isDirectory: true)
+            try fileManager.createDirectory(at: imagesURL, withIntermediateDirectories: true)
+            for path in images {
+                let source = try checkedAssetURL(relativePath: path)
+                guard fileManager.fileExists(atPath: source.path) else { continue }
+                try fileManager.copyItem(at: source, to: imagesURL.appendingPathComponent((path as NSString).lastPathComponent))
+            }
+            try Data(text.utf8).write(to: staging.appendingPathComponent(markdownName), options: .atomic)
+            if let pdfName { try fileManager.copyItem(at: pdfURL(for: current), to: staging.appendingPathComponent(pdfName)) }
+            if let annotatedName, let annotatedPDF {
+                try annotatedPDF.write(to: staging.appendingPathComponent(annotatedName), options: .atomic)
+            }
+            try fileManager.moveItem(at: staging, to: folder)
+        } catch {
+            try? fileManager.removeItem(at: staging)
+            throw error
+        }
+        return folder.appendingPathComponent(markdownName)
+    }
+
+    /// A book title as a file name: no path separators, colons or newlines.
+    public static func exportFileName(_ title: String) -> String {
+        let cleaned = title.components(separatedBy: CharacterSet(charactersIn: "/\\:").union(.newlines))
+            .joined(separator: "-").trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = String(cleaned.prefix(80))
+        return name.isEmpty || name.hasPrefix(".") ? "墨读笔记" : name
+    }
+
+    private func markdownExport(for book: Book, links: ExportLinks) throws -> String {
         guard let currentBook = books.first(where: { $0.id == book.id }) else {
             throw LibraryStoreError.missingBook(book.id)
         }
         let dateFormatter = ISO8601DateFormatter()
         let bookNotes = notes.filter { $0.documentID == book.id }.sorted { $0.createdAt < $1.createdAt }
         let bookDiscussions = discussions.filter { $0.documentID == book.id }.sorted { $0.createdAt < $1.createdAt }
-        var lines = ["# \(Self.heading(currentBook.title))", "",
+        let pdfLine: String = links.pdf(currentBook, nil).map { "- [PDF 原文](\($0))" } ?? "- PDF 原文未随导出附带"
+        var lines: [String] = ["# \(Self.heading(currentBook.title))", "",
                      "- 标签：\(currentBook.tags.joined(separator: "、"))",
                      "- 导入时间：\(dateFormatter.string(from: currentBook.importedAt))",
-                     "- [PDF 原文](\(pdfURL(for: currentBook).absoluteString))", "",
+                     pdfLine, "",
                      "## 阅读笔记", ""]
         for note in bookNotes {
             lines += ["### \(Self.heading(note.title))", "", note.body, ""]
             if let discussionID = note.discussionID {
                 lines += ["关联讨论：\(discussionID.uuidString)", ""]
             }
-            for anchor in note.anchors { lines += markdown(for: anchor) }
+            for anchor in note.anchors { lines += markdown(for: anchor, links: links) }
         }
         if bookNotes.isEmpty { lines += ["暂无笔记。", ""] }
         lines += ["## 阅读批注", ""]
         let bookAnnotations = annotations.filter { $0.documentID == book.id }.sorted { $0.createdAt < $1.createdAt }
         for annotation in bookAnnotations {
             lines += ["### \(annotation.style.title) · \(annotation.color.title)", "", annotation.body, ""]
-            lines += markdown(for: annotation.anchor)
+            lines += markdown(for: annotation.anchor, links: links)
         }
         if bookAnnotations.isEmpty { lines += ["暂无批注。", ""] }
         lines += ["## 阅读疑问", ""]
@@ -401,7 +474,7 @@ public final class LibraryStore {
         for question in bookQuestions {
             lines += ["### [\(question.status.title)] \(Self.heading(question.title))", "", question.detail, ""]
             if let discussionID = question.discussionID { lines += ["关联讨论：\(discussionID.uuidString)", ""] }
-            if let anchor = question.anchor { lines += markdown(for: anchor) }
+            if let anchor = question.anchor { lines += markdown(for: anchor, links: links) }
         }
         if bookQuestions.isEmpty { lines += ["暂无疑问。", ""] }
         lines += ["## 术语表", ""]
@@ -409,13 +482,13 @@ public final class LibraryStore {
         for term in bookTerms {
             lines += ["### \(Self.heading(term.term))", "", term.meaning, ""]
             if !term.scope.isEmpty { lines += ["适用范围：\(term.scope)", ""] }
-            for anchor in term.anchors { lines += markdown(for: anchor) }
+            for anchor in term.anchors { lines += markdown(for: anchor, links: links) }
         }
         if bookTerms.isEmpty { lines += ["暂无术语。", ""] }
         lines += ["## 讨论记录", ""]
         for discussion in bookDiscussions {
             lines += ["### \(Self.heading(discussion.title))", "", "讨论 ID：\(discussion.id.uuidString)", ""]
-            if let anchor = discussion.anchor { lines += markdown(for: anchor) }
+            if let anchor = discussion.anchor { lines += markdown(for: anchor, links: links) }
             for message in discussion.messages {
                 let role = message.role == .user ? "我" : "Codex"
                 let state = message.status == .completed ? "" : "（\(message.status.rawValue)）"
@@ -426,25 +499,27 @@ public final class LibraryStore {
                         lines += ["#### \(Self.heading(item.title))", "", item.body, ""]
                         if let noteID = item.noteID { lines += ["来源笔记 ID：\(noteID.uuidString)", ""] }
                         if let discussionID = item.discussionID { lines += ["来源讨论 ID：\(discussionID.uuidString)", ""] }
-                        for anchor in item.anchors { lines += markdown(for: anchor) }
+                        for anchor in item.anchors { lines += markdown(for: anchor, links: links) }
                     }
                 }
             }
         }
         if bookDiscussions.isEmpty { lines += ["暂无讨论。", ""] }
-        try Data(lines.joined(separator: "\n").utf8).write(to: url, options: .atomic)
+        return lines.joined(separator: "\n")
     }
 
-    private func markdown(for anchor: SourceAnchor) -> [String] {
+    private func markdown(for anchor: SourceAnchor, links: ExportLinks) -> [String] {
         guard let book = books.first(where: { $0.id == anchor.documentID }) else { return [] }
         let label = anchor.pageLabel ?? String(anchor.pageIndex + 1)
-        var lines = ["来源：[\(Self.heading(book.title)) · 第 \(label) 页](\(pdfURL(for: book).absoluteString)#page=\(anchor.pageIndex + 1))", ""]
+        let source = "\(Self.heading(book.title)) · 第 \(label) 页"
+        let sourceLine: String = links.pdf(book, anchor.pageIndex).map { "来源：[\(source)](\($0))" } ?? "来源：\(source)"
+        var lines: [String] = [sourceLine, ""]
         if let text = anchor.selectedText, !text.isEmpty {
             lines += text.components(separatedBy: .newlines).map { "> \($0)" }
             lines.append("")
         }
-        if let path = anchor.imageRelativePath {
-            lines += ["![PDF 选区](\(assetURL(relativePath: path).absoluteString))", ""]
+        if let path = anchor.imageRelativePath, let image = links.image(path) {
+            lines += ["![PDF 选区](\(image))", ""]
         }
         return lines
     }
