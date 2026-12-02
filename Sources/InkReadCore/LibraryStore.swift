@@ -72,7 +72,27 @@ public final class LibraryStore {
     @ObservationIgnored private var manifest: Manifest
     @ObservationIgnored private var legacyManifestData: Data?
     @ObservationIgnored private let fileManager = FileManager.default
+    /// Image paths already resolved inside the library; a commit checks only new ones.
+    @ObservationIgnored private var checkedAssetPaths = Set<String>()
+    /// The streaming reply whose partial text lives in `reply-checkpoint.json`.
+    @ObservationIgnored private var replyCheckpoint: ReplyCheckpoint?
     private var manifestURL: URL { rootURL.appendingPathComponent("manifest.json") }
+    private var replyCheckpointURL: URL { rootURL.appendingPathComponent("reply-checkpoint.json") }
+
+    private struct ReplyCheckpoint: Codable, Equatable {
+        var discussionID: UUID
+        var messageID: UUID
+        var body: String
+    }
+
+    private static let manifestEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        // Sorted keys keep the file deterministic; no indentation, which only
+        // added size and encoding time to every save of a large library.
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
 
     public init(rootURL: URL? = nil) throws {
         let base = try rootURL ?? FileManager.default.url(
@@ -126,6 +146,17 @@ public final class LibraryStore {
         // a permanent spinner. Persist the recovery once, atomically.
         var recovered = loaded
         var didRecover = false
+        // A streaming reply checkpoints beside the manifest. Fold a leftover
+        // checkpoint into its still-unfinished message before marking it interrupted.
+        let checkpointURL = self.rootURL.appendingPathComponent("reply-checkpoint.json")
+        if let data = try? Data(contentsOf: checkpointURL),
+           let checkpoint = try? JSONDecoder().decode(ReplyCheckpoint.self, from: data),
+           let discussionIndex = recovered.discussions.firstIndex(where: { $0.id == checkpoint.discussionID }),
+           let messageIndex = recovered.discussions[discussionIndex].messages.firstIndex(where: { $0.id == checkpoint.messageID }),
+           recovered.discussions[discussionIndex].messages[messageIndex].status == .inProgress,
+           checkpoint.body.count >= recovered.discussions[discussionIndex].messages[messageIndex].body.count {
+            recovered.discussions[discussionIndex].messages[messageIndex].body = checkpoint.body
+        }
         for discussionIndex in recovered.discussions.indices {
             for messageIndex in recovered.discussions[discussionIndex].messages.indices {
                 guard recovered.discussions[discussionIndex].messages[messageIndex].status == .inProgress else { continue }
@@ -137,6 +168,16 @@ public final class LibraryStore {
             }
         }
         if didRecover { try commit(recovered) }
+        try? FileManager.default.removeItem(at: checkpointURL)
+    }
+
+    /// Saves a streaming reply's partial text without rewriting the library.
+    /// The next manifest commit that finishes this message supersedes it, and
+    /// startup folds a leftover checkpoint back into the interrupted message.
+    public func checkpointReply(discussionID: UUID, messageID: UUID, body: String) throws {
+        let checkpoint = ReplyCheckpoint(discussionID: discussionID, messageID: messageID, body: body)
+        try JSONEncoder().encode(checkpoint).write(to: replyCheckpointURL, options: .atomic)
+        replyCheckpoint = checkpoint
     }
 
     /// Hashing and copying a large PDF run off the main thread; only the
@@ -433,21 +474,26 @@ public final class LibraryStore {
         next.schemaVersion = 2
         try Self.validate(next)
         try validateAssetPaths(in: next)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(next)
+        let data = try Self.manifestEncoder.encode(next)
         if manifest.schemaVersion == 1 { try preserveLegacyManifest() }
         try data.write(to: manifestURL, options: .atomic)
         manifest = next
         legacyManifestData = nil
-        books = next.books
-        discussions = next.discussions
-        notes = next.notes
-        annotations = next.annotations
-        questions = next.questions
-        terms = next.terms
-        workspaces = next.workspaces
+        // Notify observers only for collections that changed: a page-turn save
+        // must not re-render every view that lists discussions or notes.
+        if books != next.books { books = next.books }
+        if discussions != next.discussions { discussions = next.discussions }
+        if notes != next.notes { notes = next.notes }
+        if annotations != next.annotations { annotations = next.annotations }
+        if questions != next.questions { questions = next.questions }
+        if terms != next.terms { terms = next.terms }
+        if workspaces != next.workspaces { workspaces = next.workspaces }
+        if let checkpoint = replyCheckpoint,
+           next.discussions.first(where: { $0.id == checkpoint.discussionID })?
+               .messages.first(where: { $0.id == checkpoint.messageID })?.status != .inProgress {
+            replyCheckpoint = nil
+            try? fileManager.removeItem(at: replyCheckpointURL)
+        }
     }
 
     private func preserveLegacyManifest() throws {
@@ -471,13 +517,17 @@ public final class LibraryStore {
         try original.write(to: backup, options: .atomic)
     }
 
+    /// Resolving a path touches the filesystem, so each distinct image path is
+    /// resolved once; later commits check only paths they introduce.
     private func validateAssetPaths(in data: Manifest) throws {
         var anchors = data.discussions.compactMap(\.anchor) + data.notes.flatMap(\.anchors)
         anchors += data.annotations.map(\.anchor) + data.questions.compactMap(\.anchor) + data.terms.flatMap(\.anchors)
         anchors += data.workspaces.compactMap(\.pinnedAnchor) + data.workspaces.flatMap { $0.contextItems.flatMap(\.anchors) }
         anchors += data.discussions.flatMap { $0.messages.flatMap { ($0.contextItems ?? []).flatMap(\.anchors) } }
         for anchor in anchors {
-            if let path = anchor.imageRelativePath { _ = try checkedAssetURL(relativePath: path) }
+            guard let path = anchor.imageRelativePath, !checkedAssetPaths.contains(path) else { continue }
+            _ = try checkedAssetURL(relativePath: path)
+            checkedAssetPaths.insert(path)
         }
     }
 
@@ -499,9 +549,13 @@ public final class LibraryStore {
                 throw LibraryStoreError.invalidLibrary("书籍页码超出范围")
             }
         }
+        // Owner lookups by ID; the checks below run on every commit.
+        let pageCounts = Dictionary(uniqueKeysWithValues: data.books.map { ($0.id, $0.pageCount) })
+        let noteOwners = Dictionary(uniqueKeysWithValues: data.notes.map { ($0.id, $0.documentID) })
+        let discussionOwners = Dictionary(uniqueKeysWithValues: data.discussions.map { ($0.id, $0.documentID) })
         func validateAnchor(_ anchor: SourceAnchor) throws {
-            guard let book = data.books.first(where: { $0.id == anchor.documentID }),
-                  anchor.pageIndex >= 0, anchor.pageIndex < book.pageCount,
+            guard let pageCount = pageCounts[anchor.documentID],
+                  anchor.pageIndex >= 0, anchor.pageIndex < pageCount,
                   anchor.rects.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.width.isFinite
                       && $0.height.isFinite && $0.width >= 0 && $0.height >= 0 }) else {
                 throw LibraryStoreError.invalidLibrary("原文引用的文档、页码或坐标无效")
@@ -529,15 +583,15 @@ public final class LibraryStore {
             }
             for anchor in item.anchors { try validateOwnedAnchor(anchor, owner: item.documentID) }
             if let id = item.noteID {
-                if let note = data.notes.first(where: { $0.id == id }) {
-                    guard note.documentID == item.documentID else {
+                if let owner = noteOwners[id] {
+                    guard owner == item.documentID else {
                         throw LibraryStoreError.invalidLibrary("上下文引用的笔记属于另一书籍")
                     }
                 } else if !snapshot { throw LibraryStoreError.invalidLibrary("上下文引用的笔记不存在") }
             }
             if let id = item.discussionID {
-                if let discussion = data.discussions.first(where: { $0.id == id }) {
-                    guard discussion.documentID == item.documentID else {
+                if let owner = discussionOwners[id] {
+                    guard owner == item.documentID else {
                         throw LibraryStoreError.invalidLibrary("上下文引用的讨论属于另一书籍")
                     }
                 } else if !snapshot { throw LibraryStoreError.invalidLibrary("上下文引用的讨论不存在") }
@@ -580,7 +634,7 @@ public final class LibraryStore {
         for question in data.questions {
             guard bookIDs.contains(question.documentID) else { throw LibraryStoreError.missingBook(question.documentID) }
             if let id = question.discussionID {
-                guard data.discussions.contains(where: { $0.id == id && $0.documentID == question.documentID }) else {
+                guard discussionOwners[id] == question.documentID else {
                     throw LibraryStoreError.invalidLibrary("疑问关联的讨论不存在或属于另一书籍")
                 }
             }

@@ -49,6 +49,41 @@ final class LibraryStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testStreamingCheckpointSurvivesACrashAndIsRetiredByTheFinalSave() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let store = try LibraryStore(rootURL: fixture.root)
+        let book = try await store.importPDF(from: fixture.pdf, title: "检查点", pageCount: 2)
+        let reply = ChatMessage(role: .assistant, body: "", status: .inProgress)
+        var discussion = Discussion(documentID: book.id, messages: [ChatMessage(role: .user, body: "问"), reply])
+        try store.upsert(discussion)
+        let checkpointURL = fixture.root.appendingPathComponent("reply-checkpoint.json")
+        let manifestURL = fixture.root.appendingPathComponent("manifest.json")
+        let manifestBefore = try Data(contentsOf: manifestURL)
+        try store.checkpointReply(discussionID: discussion.id, messageID: reply.id, body: "部分回答")
+        XCTAssertEqual(try Data(contentsOf: manifestURL), manifestBefore, "a checkpoint must not rewrite the library")
+
+        // Simulate a crash: reopen without a final save.
+        let reopened = try LibraryStore(rootURL: fixture.root)
+        let recovered = try XCTUnwrap(reopened.discussions.first?.messages.last)
+        XCTAssertEqual(recovered.body, "部分回答")
+        XCTAssertEqual(recovered.status, .interrupted)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: checkpointURL.path))
+
+        // A normal run: the final save of the message removes its checkpoint.
+        discussion = try XCTUnwrap(reopened.discussions.first)
+        discussion.messages.append(ChatMessage(role: .assistant, body: "", status: .inProgress))
+        let next = try XCTUnwrap(discussion.messages.last)
+        try reopened.upsert(discussion)
+        try reopened.checkpointReply(discussionID: discussion.id, messageID: next.id, body: "一半")
+        discussion.messages[discussion.messages.count - 1].body = "完整回答"
+        discussion.messages[discussion.messages.count - 1].status = .completed
+        try reopened.upsert(discussion)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: checkpointURL.path))
+        XCTAssertEqual(try LibraryStore(rootURL: fixture.root).discussions.first?.messages.last?.body, "完整回答")
+    }
+
+    @MainActor
     func testIdenticalContentsAreDeduplicatedAcrossPathsAndRestarts() async throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }

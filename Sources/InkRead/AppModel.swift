@@ -530,8 +530,10 @@ final class AppModel {
                         if Date().timeIntervalSince(self.lastCheckpoint) > 1 {
                             self.flushStreamingText()
                             self.lastCheckpoint = Date()
-                            self.updateMessage(discussionID: discussionID, messageID: assistant.id,
-                                               body: self.streamingText, status: .inProgress)
+                            // A small side file, not a rewrite of the whole library;
+                            // the final save below supersedes it.
+                            try? store.checkpointReply(discussionID: discussionID, messageID: assistant.id,
+                                                       body: self.streamingText)
                         }
                     },
                     onActivity: { [weak self] value in self?.activity = value })

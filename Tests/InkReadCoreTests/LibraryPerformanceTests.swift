@@ -85,6 +85,16 @@ final class LibraryPerformanceTests: XCTestCase {
             }
         }
         report("stream_checkpoint_s", checkpoint.seconds / 5)
+
+        // Since 3a a streaming reply checkpoints into a small side file instead.
+        let message = discussion.messages[discussion.messages.count - 1]
+        let journal = clock.measure {
+            for step in 1...5 {
+                try? library.checkpointReply(discussionID: discussion.id, messageID: message.id,
+                                             body: message.body + String(repeating: "增量", count: step * 50))
+            }
+        }
+        report("reply_checkpoint_file_s", journal.seconds / 5)
         XCTAssertEqual(try LibraryStore(rootURL: root).books.first(where: { $0.id == book.id })?.currentPage, 5)
     }
 
