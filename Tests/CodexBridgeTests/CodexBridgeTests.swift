@@ -2,6 +2,25 @@ import XCTest
 @testable import CodexBridge
 
 final class CodexBridgeTests: XCTestCase {
+    /// The first launch of the system python on a fresh CI runner can take longer
+    /// than the 2-second request timeout used below. Launch a script like the fake
+    /// server once, before any test, so the tests time the client, not that start.
+    override class func setUp() {
+        super.setUp()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("InkRead-CodexBridge-warmup-" + UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let script = directory.appendingPathComponent("warmup")
+        try? Data("#!/usr/bin/python3\nimport sys,json,time,os\nprint(json.dumps({'ok': True}))\n".utf8).write(to: script)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let process = Process()
+        process.executableURL = script
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        if (try? process.run()) != nil { process.waitUntilExit() }
+    }
+
     func testFramingPreservesSplitUTF8AndCRLF() throws {
         var framer = JSONLineFramer()
         let bytes = Array("{\"text\":\"中文\"}\r\n{\"id\":2}\n".utf8)

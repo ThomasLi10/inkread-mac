@@ -127,6 +127,7 @@ struct PDFReaderView: NSViewRepresentable {
         nsView.onSelectionFinished = nil
         nsView.onSelectionGeometry = nil
         nsView.stopInteractionMonitoring()
+        nsView.closeLinkPreview()
     }
 
     @MainActor
@@ -627,6 +628,10 @@ final class SelectionPDFView: PDFView {
     private var toolsDismissed = false
     private var geometryTask: Task<Void, Never>?
     private var lastToolGeometry: ReaderSelectionGeometry?
+    private var hoverTrackingArea: NSTrackingArea?
+    private weak var hoveredLink: PDFAnnotation?
+    private var linkPreviewTask: Task<Void, Never>?
+    private var linkPreview: NSPopover?
     private lazy var overlay: ReaderOverlayView = {
         let view = ReaderOverlayView()
         view.reader = self
@@ -829,6 +834,7 @@ final class SelectionPDFView: PDFView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        closeLinkPreview()
         guard capturesRegion else { super.mouseDown(with: event); return }
         let point = convert(event.locationInWindow, from: nil)
         guard let page = page(for: point, nearest: false) else { return }
@@ -871,8 +877,127 @@ final class SelectionPDFView: PDFView {
     }
 
     override func keyDown(with event: NSEvent) {
+        closeLinkPreview()
         if event.keyCode == 53, startPoint != nil { cancelRegion(); return }
         super.keyDown(with: event)
+    }
+
+    // MARK: Link preview
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        updateLinkPreview(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        closeLinkPreview()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        closeLinkPreview()
+        super.scrollWheel(with: event)
+    }
+
+    /// Resting on an internal link (a figure, equation, citation or section
+    /// reference) for a moment shows where it leads without leaving the page.
+    private func updateLinkPreview(at point: NSPoint) {
+        guard !capturesRegion, startPoint == nil, let page = page(for: point, nearest: false) else { closeLinkPreview(); return }
+        let pagePoint = convert(point, to: page)
+        // Markers may lie over a link, so look past them instead of taking the top annotation.
+        guard let link = page.annotations.last(where: { $0.bounds.contains(pagePoint) && Self.internalDestination(of: $0) != nil }) else {
+            closeLinkPreview(); return
+        }
+        guard link !== hoveredLink else { return }
+        closeLinkPreview()
+        hoveredLink = link
+        linkPreviewTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, let self, self.hoveredLink === link else { return }
+            self.showLinkPreview(for: link, on: page)
+        }
+    }
+
+    func closeLinkPreview() {
+        linkPreviewTask?.cancel()
+        linkPreviewTask = nil
+        hoveredLink = nil
+        linkPreview?.close()
+        linkPreview = nil
+    }
+
+    static func internalDestination(of annotation: PDFAnnotation) -> PDFDestination? {
+        if let destination = annotation.destination, destination.page != nil { return destination }
+        if let action = annotation.action as? PDFActionGoTo, action.destination.page != nil { return action.destination }
+        return nil
+    }
+
+    private func showLinkPreview(for link: PDFAnnotation, on page: PDFPage) {
+        guard window != nil, let destination = Self.internalDestination(of: link), let target = destination.page,
+              let image = Self.previewImage(of: target, at: destination.point) else { return }
+        let width: CGFloat = 440
+        let height = min(560, (width * image.size.height / max(1, image.size.width)).rounded())
+        let index = document.map { $0.index(for: target) } ?? NSNotFound
+        let label = target.label ?? (index == NSNotFound ? "" : String(index + 1))
+        let caption = NSTextField(labelWithString: "第 \(label) 页 · 点击链接前往")
+        caption.font = .systemFont(ofSize: 11)
+        caption.textColor = .secondaryLabelColor
+        let imageView = NSImageView(image: image)
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        imageView.widthAnchor.constraint(equalToConstant: width).isActive = true
+        imageView.heightAnchor.constraint(equalToConstant: height).isActive = true
+        let stack = NSStackView(views: [caption, imageView])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        let controller = NSViewController()
+        controller.view = stack
+        let popover = NSPopover()
+        popover.behavior = .applicationDefined
+        popover.animates = false
+        popover.contentViewController = controller
+        popover.show(relativeTo: convert(link.bounds, from: page), of: self, preferredEdge: .maxY)
+        linkPreview = popover
+    }
+
+    /// The part of the target page a link points at: a band from just above the
+    /// destination point, or the whole page when the link names no point. It is
+    /// drawn through the page itself, so night reading inverts it like the reader.
+    static func previewImage(of page: PDFPage, at point: NSPoint) -> NSImage? {
+        let transform = page.transform(for: .cropBox)
+        let display = page.bounds(for: .cropBox).applying(transform).standardized
+        guard display.width > 0, display.height > 0 else { return nil }
+        var region = display
+        let unspecified = point.x >= CGFloat(kPDFDestinationUnspecifiedValue) || point.y >= CGFloat(kPDFDestinationUnspecifiedValue)
+        if !unspecified {
+            let target = point.applying(transform)
+            let top = min(display.maxY, target.y + display.height * 0.03)
+            let bottom = max(display.minY, top - display.height * 0.38)
+            if top - bottom > 24 { region = CGRect(x: display.minX, y: bottom, width: display.width, height: top - bottom) }
+        }
+        let scale = min(2.0, 1600 / max(region.width, region.height))
+        let width = Int(ceil(region.width * scale)), height = Int(ceil(region.height * scale))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.setFillColor(NSColor.white.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: display.minX - region.minX, y: display.minY - region.minY)
+        page.draw(with: .cropBox, to: context)
+        guard let image = context.makeImage() else { return nil }
+        return NSImage(cgImage: image, size: NSSize(width: region.width, height: region.height))
     }
 
     private func cancelRegion() {

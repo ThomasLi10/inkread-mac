@@ -470,15 +470,17 @@ final class AppModel {
         startDiscussion()
     }
 
-    func startDiscussion(useSelection: Bool = true) {
+    /// `question` replaces the draft carried into the new discussion; the draft
+    /// then stays with the discussion it was written in.
+    func startDiscussion(useSelection: Bool = true, title: String? = nil, question: String? = nil) {
         guard let book = selectedBook, let store, !isBusy else { return }
         do {
             let anchor = useSelection ? try makeAnchor() : nil
-            let title = anchor?.selectedText.map { String($0.prefix(32)).replacingOccurrences(of: "\n", with: " ") }
+            let title = title ?? anchor?.selectedText.map { String($0.prefix(32)).replacingOccurrences(of: "\n", with: " ") }
                 ?? (anchor == nil ? "关于这本书" : "第 \((anchor?.pageIndex ?? 0) + 1) 页图表")
             let discussion = Discussion(documentID: book.id, title: title, anchor: anchor)
             try store.upsert(discussion)
-            let pendingQuestion = useSelection ? prompt : ""
+            let pendingQuestion = question ?? (useSelection ? prompt : "")
             selectedDiscussionID = discussion.id
             prompt = pendingQuestion
             rightTab = 0

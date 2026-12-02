@@ -144,6 +144,8 @@ struct ContentView: View {
                 WorkbenchCommand(id: "question", title: "添加阅读疑问", subtitle: "保留待理解和待核实的问题 Question", systemImage: "questionmark.circle", shortcut: nil) { model.openQuestionEditor() },
                 WorkbenchCommand(id: "questions", title: "打开疑问队列与续读卡", subtitle: "继续上次阅读 Resume", systemImage: "bookmark", shortcut: nil) { model.openKnowledge(.questions) },
                 WorkbenchCommand(id: "term", title: "收录术语或符号", subtitle: "自己的术语手册 Glossary", systemImage: "character.book.closed", shortcut: nil) { model.openTermEditor() },
+                WorkbenchCommand(id: "latex", title: "选中公式转写为 LaTeX", subtitle: "文字选区或框选区域 Transcribe formula", systemImage: "function", shortcut: nil) { model.transcribeSelection(.latex) },
+                WorkbenchCommand(id: "table", title: "选中表格转写为 Markdown", subtitle: "文字选区或框选区域 Transcribe table", systemImage: "tablecells", shortcut: nil) { model.transcribeSelection(.table) },
                 WorkbenchCommand(id: "translate", title: "翻译选中英文", subtitle: "结合原文语境查词 Translate", systemImage: "character.bubble", shortcut: "⇧⌘T") { model.translateSelection() },
                 WorkbenchCommand(id: "terms", title: "打开术语手册", subtitle: "本书术语与符号定义", systemImage: "text.book.closed", shortcut: nil) { model.openKnowledge(.terms) },
                 WorkbenchCommand(id: "basket", title: "选区加入上下文篮", subtitle: "组合多段文字与图表 Context", systemImage: "tray.and.arrow.down", shortcut: "⇧⌘C") { model.addSelectionToContext() },
@@ -486,7 +488,7 @@ struct MainPDFPane: View {
                 if let selection = model.selection, let placement = selectionGeometry,
                    placement.pageIndex == selection.pageIndex, placement.rects == selection.rects,
                    !model.captureRegion {
-                    let width = min(350, max(0, viewport.size.width - 16))
+                    let width = min(410, max(0, viewport.size.width - 16))
                     let height: CGFloat = 44
                     let rect = placement.bounds
                     let x = min(max(rect.midX, width / 2 + 8), viewport.size.width - width / 2 - 8)
@@ -534,6 +536,12 @@ struct MainPDFPane: View {
                 Button("批注与备注…") { model.openAnnotationEditor() }
             } label: { selectionActionLabel("标记", symbol: "highlighter", compact: compact) }
                 .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("标记").help("添加颜色或文字批注")
+            Menu {
+                Button("公式 → LaTeX") { model.transcribeSelection(.latex) }
+                Button("表格 → Markdown") { model.transcribeSelection(.table) }
+            } label: { selectionActionLabel("转写", symbol: "function", compact: compact) }
+                .menuStyle(.borderlessButton).fixedSize().disabled(model.isBusy)
+                .accessibilityLabel("转写").help("把选中的公式或表格转写成 LaTeX 或 Markdown，可直接复制")
             Menu {
                 Button("添加到引用材料", action: model.addSelectionToContext)
                 Button("记为待解答的问题…") { model.openQuestionEditor() }

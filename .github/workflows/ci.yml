@@ -26,9 +26,6 @@ jobs:
           sw_vers
           xcodebuild -version
           swift --version
-          # The Codex tests drive a fake server in python3; the first launch of
-          # the system python shim can take seconds on a fresh runner.
-          /usr/bin/python3 --version
 
       - name: Build (debug)
         run: swift build

@@ -1,5 +1,7 @@
 import Foundation
+import PDFKit
 import InkReadCore
+import InkReadPDF
 import CodexBridge
 
 extension AppModel {
@@ -139,5 +141,46 @@ extension AppModel {
             try store.upsert(entry)
             translationSaved = true; translationError = nil; notice = "已加入术语手册，并保留原文位置"
         } catch { translationError = "术语保存失败：\(error.localizedDescription)" }
+    }
+}
+
+/// One-click transcription of the selected formula or table into text that can
+/// be pasted into notes, papers or code.
+enum TranscriptionKind {
+    case latex, table
+
+    var title: String { self == .latex ? "转写公式" : "转写表格" }
+
+    var instruction: String {
+        switch self {
+        case .latex:
+            return "请把引用的公式逐字转写成 LaTeX，放在一个 ```latex 代码块里：保留原有编号、上下标和对齐，多行公式用 aligned 环境。不要解释或推导；看不清的符号写成 \\text{?}，并在代码块后用一句话说明。"
+        case .table:
+            return "请把引用的表格逐格转写成 Markdown 表格：保留表头、行列顺序、数字、单位和脚注标记，合并单元格就在每个格里重复填写。不要解释；看不清的单元格写 ?，并在表格后用一句话说明。"
+        }
+    }
+}
+
+extension AppModel {
+    /// Opens a discussion on the selection and asks for the transcription at
+    /// once. A text selection is also sent as an image of its area, because
+    /// extracted PDF text loses the layout of sub- and superscripts and columns.
+    func transcribeSelection(_ kind: TranscriptionKind) {
+        guard !isBusy, let original = selection, let book = selectedBook, let store else { return }
+        if original.imageData == nil, selectedModelDescriptor?.supportsImages != false, let first = original.rects.first,
+           let page = PDFDocument(url: store.pdfURL(for: book))?.page(at: original.pageIndex) {
+            let area = original.rects.dropFirst().reduce(first.cgRect) { $0.union($1.cgRect) }
+                .insetBy(dx: -6, dy: -6).intersection(page.bounds(for: .cropBox))
+            if !area.isNull, !area.isEmpty, let data = SelectionPDFView.pngRegion(on: page, rectangle: area) {
+                var withImage = original
+                withImage.imageData = data
+                selection = withImage
+            }
+        }
+        let previous = selectedDiscussionID
+        startDiscussion(title: kind.title + " · 第 \(original.pageLabel) 页", question: kind.instruction)
+        selection = original
+        guard selectedDiscussionID != previous else { return }
+        sendMessage()
     }
 }
