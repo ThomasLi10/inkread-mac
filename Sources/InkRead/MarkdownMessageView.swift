@@ -3,12 +3,13 @@ import AppKit
 
 /// Native, selectable Markdown blocks. Parsing an unfinished fence is intentional:
 /// the same code block grows as Codex streams rather than flashing between formats.
-struct MarkdownMessageView: View {
+/// Equatable on its text, so a conversation re-render skips finished messages.
+struct MarkdownMessageView: View, Equatable {
     let text: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(MarkdownMessageParser.blocks(in: text)) { block in
+            ForEach(MarkdownRenderCache.blocks(for: text)) { block in
                 switch block.content {
                 case .paragraph(let value): inline(value)
                 case .heading(let level, let value):
@@ -46,11 +47,49 @@ struct MarkdownMessageView: View {
     }
 
     private func inline(_ value: String) -> Text {
-        Text(InspectorInlineMarkdown.attributed(value))
+        Text(MarkdownRenderCache.attributed(value))
+    }
+}
+
+/// Parsing and inline attribution of recent texts, keyed by the exact text.
+/// Only a reply that is still streaming produces new entries; cost is UTF-16 length.
+/// NSCache is thread-safe, so the views may call it from any isolation.
+private enum MarkdownRenderCache {
+    private final class Box<Value> {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+    private static let blockCache: NSCache<NSString, Box<[MarkdownMessageParser.Block]>> = {
+        let cache = NSCache<NSString, Box<[MarkdownMessageParser.Block]>>()
+        cache.totalCostLimit = 8_000_000
+        return cache
+    }()
+    private static let inlineCache: NSCache<NSString, Box<AttributedString>> = {
+        let cache = NSCache<NSString, Box<AttributedString>>()
+        cache.totalCostLimit = 8_000_000
+        return cache
+    }()
+
+    static func blocks(for text: String) -> [MarkdownMessageParser.Block] {
+        let key = text as NSString
+        if let hit = blockCache.object(forKey: key) { return hit.value }
+        let blocks = MarkdownMessageParser.blocks(in: text)
+        blockCache.setObject(Box(blocks), forKey: key, cost: key.length)
+        return blocks
+    }
+
+    static func attributed(_ value: String) -> AttributedString {
+        let key = value as NSString
+        if let hit = inlineCache.object(forKey: key) { return hit.value }
+        let attributed = InspectorInlineMarkdown.attributed(value)
+        inlineCache.setObject(Box(attributed), forKey: key, cost: key.length)
+        return attributed
     }
 }
 
 private enum InspectorInlineMarkdown {
+    private static let pageCitation = try? NSRegularExpression(pattern: #"\[PDF\s*第\s*([0-9]+)\s*页\]"#)
+
     static func attributed(_ value: String) -> AttributedString {
         var attributed = (try? AttributedString(markdown: value,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(value)
@@ -61,7 +100,7 @@ private enum InspectorInlineMarkdown {
         // reply untouched and preserves existing web links (including a link
         // whose visible label itself contains a bracketed page citation).
         let plain = String(attributed.characters)
-        if let expression = try? NSRegularExpression(pattern: #"\[PDF\s*第\s*([0-9]+)\s*页\]"#) {
+        if let expression = pageCitation {
             for match in expression.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) {
                 guard let textRange = Range(match.range, in: plain),
                       let numberRange = Range(match.range(at: 1), in: plain),
@@ -155,7 +194,7 @@ private struct InspectorMarkdownTable: View {
     }
 
     private func cell(_ value: String, column: Int, width: CGFloat, heading: Bool) -> some View {
-        let attributed = InspectorInlineMarkdown.attributed(value)
+        let attributed = MarkdownRenderCache.attributed(value)
         let alignment: Alignment = table.alignments[column] == .center ? .center : table.alignments[column] == .trailing ? .trailing : .leading
         return Text(attributed).font(.system(size: 13, weight: heading ? .semibold : .regular))
             .lineSpacing(3).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)

@@ -1,6 +1,6 @@
-import Combine
 import CryptoKit
 import Foundation
+import Observation
 
 public enum LibraryStoreError: LocalizedError {
     case unsupportedSchema(Int)
@@ -24,14 +24,15 @@ public enum LibraryStoreError: LocalizedError {
 /// replacement, and published state changes only after that replacement succeeds.
 /// Each book has an isolated directory for the PDF, rendered selections and context.
 @MainActor
-public final class LibraryStore: ObservableObject {
-    @Published public private(set) var books: [Book]
-    @Published public private(set) var discussions: [Discussion]
-    @Published public private(set) var notes: [Note]
-    @Published public private(set) var annotations: [ReadingAnnotation]
-    @Published public private(set) var questions: [ReadingQuestion]
-    @Published public private(set) var terms: [GlossaryEntry]
-    @Published public private(set) var workspaces: [BookWorkspace]
+@Observable
+public final class LibraryStore {
+    public private(set) var books: [Book]
+    public private(set) var discussions: [Discussion]
+    public private(set) var notes: [Note]
+    public private(set) var annotations: [ReadingAnnotation]
+    public private(set) var questions: [ReadingQuestion]
+    public private(set) var terms: [GlossaryEntry]
+    public private(set) var workspaces: [BookWorkspace]
     public let rootURL: URL
 
     private struct Manifest: Codable {
@@ -68,9 +69,9 @@ public final class LibraryStore: ObservableObject {
         }
     }
 
-    private var manifest: Manifest
-    private var legacyManifestData: Data?
-    private let fileManager = FileManager.default
+    @ObservationIgnored private var manifest: Manifest
+    @ObservationIgnored private var legacyManifestData: Data?
+    @ObservationIgnored private let fileManager = FileManager.default
     private var manifestURL: URL { rootURL.appendingPathComponent("manifest.json") }
 
     public init(rootURL: URL? = nil) throws {

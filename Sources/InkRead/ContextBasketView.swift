@@ -5,7 +5,7 @@ import InkReadCore
 /// One compact preview of the actual next-send materials. Advanced attachment
 /// management is disclosed on demand; opening it never mutates the context.
 struct ContextBasketView: View {
-    @ObservedObject var model: AppModel
+    @Bindable var model: AppModel
     var compact = false
     @State private var presented = false
 
@@ -180,7 +180,7 @@ struct ContextBasketView: View {
 /// snapshot. `nil` means the old library never recorded this information.
 struct SentContextSnapshot: View {
     let items: [ContextItem]?
-    @ObservedObject var model: AppModel
+    @Bindable var model: AppModel
     @State private var presented = false
 
     var body: some View {
@@ -220,7 +220,7 @@ struct SentContextSnapshot: View {
 
 private struct ContextMaterialRow: View {
     let item: ContextItem
-    @ObservedObject var model: AppModel
+    @Bindable var model: AppModel
     let remove: (() -> Void)?
     var provenance: String? = nil
     @State private var presented = false
@@ -267,7 +267,7 @@ private struct ContextMaterialRow: View {
 
 private struct ContextMaterialPreview: View {
     let item: ContextItem
-    @ObservedObject var model: AppModel
+    @Bindable var model: AppModel
     @State private var images: [ContextPreviewImage] = []
 
     private var sourceImages: [(path: String, pageIndex: Int)] {
@@ -355,7 +355,7 @@ private struct ContextPreviewImage: Identifiable {
 /// separate figures on the same page remain individually navigable.
 private struct ContextSourceJump: View {
     let anchors: [SourceAnchor]
-    @ObservedObject var model: AppModel
+    @Bindable var model: AppModel
 
     var body: some View {
         if let first = anchors.first {

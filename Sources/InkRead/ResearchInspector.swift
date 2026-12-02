@@ -5,7 +5,7 @@ import InkReadCore
 /// The reading workspace's compact discussion and notes column. All mutations go
 /// through AppModel; choosing another passage never changes a thread implicitly.
 struct ResearchInspector: View {
-    @ObservedObject var model: AppModel
+    @Bindable var model: AppModel
     @State private var showingHistory = false
     @State private var historyQuery = ""
     @State private var expandedNoteIDs = Set<UUID>()
@@ -232,7 +232,7 @@ struct ResearchInspector: View {
                 // is measured or scrolled into view on macOS.
                 VStack(alignment: .leading, spacing: 22) {
                     if let discussion = model.currentDiscussion, !discussion.messages.isEmpty {
-                        ForEach(discussion.messages) { message in messageRow(message) }
+                        ForEach(discussion.messages) { message in MessageRow(model: model, message: message) }
                     } else {
                         VStack(alignment: .leading, spacing: 12) {
                             Text(model.selectedBook == nil ? "从一份 PDF 开始" : "把疑问留在原文旁")
@@ -266,7 +266,7 @@ struct ResearchInspector: View {
                 Color.clear.preference(key: InspectorScrollPreference.self, value: InspectorScrollMetrics(viewportHeight: geometry.size.height))
             })
             .onPreferenceChange(InspectorScrollPreference.self, perform: trackScroll)
-            .onChange(of: model.streamingText) { _, _ in scrollToLatest(proxy, force: false) }
+            .background(StreamFollower(model: model) { scrollToLatest(proxy, force: false) })
             .onChange(of: model.currentDiscussion?.messages.count ?? 0) { _, _ in scrollToLatest(proxy, force: false) }
             .onAppear {
                 resetScrollTracking()
@@ -364,68 +364,6 @@ struct ResearchInspector: View {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) { proxy.scrollTo(target, anchor: .bottom) }
-        }
-    }
-
-    private func messageRow(_ message: ChatMessage) -> some View {
-        let body = model.messageBody(message)
-        return VStack(alignment: .leading, spacing: message.role == .user ? 6 : 11) {
-            HStack(spacing: 6) {
-                if message.role == .assistant {
-                    Image(systemName: "sparkle").font(.system(size: 11)).foregroundStyle(Color.accent)
-                }
-                Text(message.role == .user ? "我" : "Codex")
-                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                Text(message.createdAt, format: .dateTime.hour().minute()).font(.system(size: 11)).foregroundStyle(.tertiary)
-                Spacer()
-                if message.status == .failed || message.status == .interrupted {
-                    Text(message.status == .failed ? "未完成" : "已停止").font(.system(size: 11)).foregroundStyle(.secondary)
-                }
-            }
-            if body.isEmpty && message.status == .inProgress {
-                HStack(spacing: 7) {
-                    ProgressView().controlSize(.mini)
-                    Text("正在准备回答…").font(.system(size: 13)).foregroundStyle(.tertiary)
-                }
-            } else if message.role == .user {
-                Text(body).font(.system(size: 14.5)).lineSpacing(3).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                MarkdownMessageView(text: body)
-            }
-            if message.role == .user {
-                SentContextSnapshot(items: message.contextItems, model: model)
-            }
-            if !body.isEmpty {
-                HStack(spacing: 16) {
-                    if message.role == .assistant && message.status == .completed {
-                        Button { model.openNoteEditor(answer: message) } label: {
-                            Label("保存笔记", systemImage: "bookmark")
-                        }.disabled(model.isBusy).foregroundStyle(Color.accent)
-                            .help("将这条回答和原文引用一起保存")
-                    }
-                    Button { copy(body) } label: { Label("复制", systemImage: "doc.on.doc") }
-                    Menu {
-                        Button("加入引用材料") { model.addMessageToContext(message) }
-                            .disabled(model.isBusy)
-                        Button("从这里另开讨论") { model.forkDiscussion(through: message) }
-                            .disabled(model.isBusy || message.status == .inProgress)
-                    } label: { Image(systemName: "ellipsis").frame(width: 20) }
-                        .menuStyle(.borderlessButton).fixedSize().help("更多消息操作")
-                }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contextMenu {
-            if !body.isEmpty { Button("复制内容") { copy(body) } }
-            if message.role == .assistant && message.status == .completed && !body.isEmpty {
-                Button("存为笔记") { model.openNoteEditor(answer: message) }.disabled(model.isBusy)
-            }
-            if !body.isEmpty {
-                Button("加入引用材料") { model.addMessageToContext(message) }.disabled(model.isBusy)
-                Button("从这里另开讨论") { model.forkDiscussion(through: message) }
-                    .disabled(model.isBusy || message.status == .inProgress)
-            }
         }
     }
 
@@ -654,10 +592,92 @@ struct ResearchInspector: View {
         return "PDF \(anchor.pageIndex + 1) · " + detail
     }
 
-    private func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+    private func copy(_ text: String) { copyToPasteboard(text) }
+}
+
+/// One message, as its own view: while a reply streams only the active row
+/// reads the streaming text, so earlier rows are not rebuilt for every delta.
+private struct MessageRow: View {
+    let model: AppModel
+    let message: ChatMessage
+
+    var body: some View {
+        let text = model.messageBody(message)
+        return VStack(alignment: .leading, spacing: message.role == .user ? 6 : 11) {
+            HStack(spacing: 6) {
+                if message.role == .assistant {
+                    Image(systemName: "sparkle").font(.system(size: 11)).foregroundStyle(Color.accent)
+                }
+                Text(message.role == .user ? "我" : "Codex")
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                Text(message.createdAt, format: .dateTime.hour().minute()).font(.system(size: 11)).foregroundStyle(.tertiary)
+                Spacer()
+                if message.status == .failed || message.status == .interrupted {
+                    Text(message.status == .failed ? "未完成" : "已停止").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+            }
+            if text.isEmpty && message.status == .inProgress {
+                HStack(spacing: 7) {
+                    ProgressView().controlSize(.mini)
+                    Text("正在准备回答…").font(.system(size: 13)).foregroundStyle(.tertiary)
+                }
+            } else if message.role == .user {
+                Text(text).font(.system(size: 14.5)).lineSpacing(3).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                MarkdownMessageView(text: text)
+            }
+            if message.role == .user {
+                SentContextSnapshot(items: message.contextItems, model: model)
+            }
+            if !text.isEmpty {
+                HStack(spacing: 16) {
+                    if message.role == .assistant && message.status == .completed {
+                        Button { model.openNoteEditor(answer: message) } label: {
+                            Label("保存笔记", systemImage: "bookmark")
+                        }.disabled(model.isBusy).foregroundStyle(Color.accent)
+                            .help("将这条回答和原文引用一起保存")
+                    }
+                    Button { copyToPasteboard(text) } label: { Label("复制", systemImage: "doc.on.doc") }
+                    Menu {
+                        Button("加入引用材料") { model.addMessageToContext(message) }
+                            .disabled(model.isBusy)
+                        Button("从这里另开讨论") { model.forkDiscussion(through: message) }
+                            .disabled(model.isBusy || message.status == .inProgress)
+                    } label: { Image(systemName: "ellipsis").frame(width: 20) }
+                        .menuStyle(.borderlessButton).fixedSize().help("更多消息操作")
+                }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contextMenu {
+            if !text.isEmpty { Button("复制内容") { copyToPasteboard(text) } }
+            if message.role == .assistant && message.status == .completed && !text.isEmpty {
+                Button("存为笔记") { model.openNoteEditor(answer: message) }.disabled(model.isBusy)
+            }
+            if !text.isEmpty {
+                Button("加入引用材料") { model.addMessageToContext(message) }.disabled(model.isBusy)
+                Button("从这里另开讨论") { model.forkDiscussion(through: message) }
+                    .disabled(model.isBusy || message.status == .inProgress)
+            }
+        }
     }
+}
+
+/// Follows a streaming reply without making the conversation depend on its text.
+private struct StreamFollower: View {
+    let model: AppModel
+    let onChange: () -> Void
+
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0)
+            .onChange(of: model.streamingText) { _, _ in onChange() }
+    }
+}
+
+private func copyToPasteboard(_ text: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
 }
 
 /// Main-thread bookkeeping with no ObservableObject/@Published members. Updating

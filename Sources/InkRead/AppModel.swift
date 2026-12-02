@@ -7,10 +7,11 @@ import InkReadCore
 import CodexBridge
 
 @MainActor
-final class AppModel: ObservableObject {
-    @Published var store: LibraryStore?
-    @Published var selectedBookID: UUID?
-    @Published var selectedDiscussionID: UUID? {
+@Observable
+final class AppModel {
+    var store: LibraryStore?
+    var selectedBookID: UUID?
+    var selectedDiscussionID: UUID? {
         willSet { if !restoringContext { rememberDraft() } }
         didSet {
             if !restoringContext {
@@ -20,138 +21,140 @@ final class AppModel: ObservableObject {
             }
         }
     }
-    @Published var selection: ReaderSelection?
-    @Published var readerJump: ReaderJump?
-    @Published var captureRegion = false
-    @Published var prompt = "" {
+    var selection: ReaderSelection?
+    var readerJump: ReaderJump?
+    var captureRegion = false
+    var prompt = "" {
         didSet {
             rememberDraft()
             if !prompt.isEmpty, oldValue.isEmpty { prewarmCodex() }
         }
     }
-    @Published var librarySearch = ""
-    @Published var noteSearch = ""
-    @Published var rightTab = 0
-    @Published var errorMessage: String?
-    @Published var notice = ""
-    @Published var isImporting = false
-    @Published var isGenerating = false
-    @Published var activity = ""
-    @Published var streamingText = ""
-    @Published var unsavedReply: String?
-    @Published var unsavedReplyOrigin = ""
-    @Published var showNoteEditor = false
-    @Published var noteTitle = ""
-    @Published var noteBody = ""
-    @Published var editingNote: Note?
-    @Published var pageNumber = "1"
-    @Published var showNavigation = true
-    @Published var showInspector = true
-    @Published var showCommandPalette = false
-    @Published var navigationTab = 1
-    @Published var showPDFSearch = false
-    @Published var pdfSearchQuery = "" {
+    var librarySearch = ""
+    var noteSearch = ""
+    var rightTab = 0
+    var errorMessage: String?
+    var notice = ""
+    var isImporting = false
+    var isGenerating = false
+    var activity = ""
+    var streamingText = ""
+    var unsavedReply: String?
+    var unsavedReplyOrigin = ""
+    var showNoteEditor = false
+    var noteTitle = ""
+    var noteBody = ""
+    var editingNote: Note?
+    var pageNumber = "1"
+    var showNavigation = true
+    var showInspector = true
+    var showCommandPalette = false
+    var navigationTab = 1
+    var showPDFSearch = false
+    var pdfSearchQuery = "" {
         didSet { if oldValue != pdfSearchQuery { schedulePDFSearch() } }
     }
-    @Published var pdfSearchHits: [ReaderSearchHit] = []
-    @Published var pdfSearching = false
-    @Published var outline: [ReaderOutlineItem] = []
-    @Published var readerCommand: ReaderCommand?
-    @Published var readerMetrics: ReaderMetrics?
-    @Published var focusMode = false
-    @Published var codexPath = UserDefaults.standard.string(forKey: "codexExecutable") ?? ""
-    @Published var selectedCodexModel = UserDefaults.standard.string(forKey: "inkreadCodexModel") ?? "" {
+    var pdfSearchHits: [ReaderSearchHit] = []
+    var pdfSearching = false
+    var outline: [ReaderOutlineItem] = []
+    var readerCommand: ReaderCommand?
+    var readerMetrics: ReaderMetrics?
+    var focusMode = false
+    var codexPath = UserDefaults.standard.string(forKey: "codexExecutable") ?? ""
+    var selectedCodexModel = UserDefaults.standard.string(forKey: "inkreadCodexModel") ?? "" {
         didSet { UserDefaults.standard.set(selectedCodexModel, forKey: "inkreadCodexModel") }
     }
-    @Published var selectedCodexEffort = UserDefaults.standard.string(forKey: "inkreadCodexEffort") ?? "" {
+    var selectedCodexEffort = UserDefaults.standard.string(forKey: "inkreadCodexEffort") ?? "" {
         didSet { UserDefaults.standard.set(selectedCodexEffort, forKey: "inkreadCodexEffort") }
     }
-    @Published var availableModels: [CodexModelDescriptor] = []
-    @Published var isLoadingModels = false
-    @Published var modelLoadingError: String?
-    @Published var configuredModelName: String?
-    @Published var configuredModelEffort: String?
-    @Published var showTranslation = false
-    @Published var translationTerm = ""
-    @Published var translationText = ""
-    @Published var translationError: String?
-    @Published var translationActivity = ""
-    @Published var translationAnchor: SourceAnchor?
-    @Published var isTranslating = false
-    @Published var translationSaved = false
+    var availableModels: [CodexModelDescriptor] = []
+    var isLoadingModels = false
+    var modelLoadingError: String?
+    var configuredModelName: String?
+    var configuredModelEffort: String?
+    var showTranslation = false
+    var translationTerm = ""
+    var translationText = ""
+    var translationError: String?
+    var translationActivity = ""
+    var translationAnchor: SourceAnchor?
+    var isTranslating = false
+    var translationSaved = false
     var translationScope = "本书"
     var translationCompleted = false
-    var translationRequestID = UUID()
-    var translationTask: Task<Void, Never>?
-    var modelListTask: Task<Void, Never>?
-    var modelListRequestID = UUID()
-    var translationCache: [String: String] = [:]
-    var translationClient = CodexClient()
+    @ObservationIgnored var translationRequestID = UUID()
+    @ObservationIgnored var translationTask: Task<Void, Never>?
+    @ObservationIgnored var modelListTask: Task<Void, Never>?
+    @ObservationIgnored var modelListRequestID = UUID()
+    @ObservationIgnored var translationCache: [String: String] = [:]
+    @ObservationIgnored var translationClient = CodexClient()
     let catalogClient = CodexClient()
-    @Published var appearanceMode = AppearanceMode(rawValue: UserDefaults.standard.string(forKey: "appearanceMode") ?? "system") ?? .system {
+    var appearanceMode = AppearanceMode(rawValue: UserDefaults.standard.string(forKey: "appearanceMode") ?? "system") ?? .system {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: "appearanceMode")
             applyAppearance()
         }
     }
-    @Published var invertPDFInDarkMode = UserDefaults.standard.object(forKey: "invertPDFInDarkMode") as? Bool ?? true {
+    var invertPDFInDarkMode = UserDefaults.standard.object(forKey: "invertPDFInDarkMode") as? Bool ?? true {
         didSet { UserDefaults.standard.set(invertPDFInDarkMode, forKey: "invertPDFInDarkMode") }
     }
-    @Published var featureSheet: FeatureSheet?
-    @Published var featureDocumentID: UUID?
-    @Published var featureAnchor: SourceAnchor?
-    @Published var editingAnnotation: ReadingAnnotation?
-    @Published var annotationColor: AnnotationColor = .yellow
-    @Published var annotationStyle: ReadingAnnotation.Style = .highlight
-    @Published var annotationBody = ""
-    @Published var editingQuestion: ReadingQuestion?
-    @Published var questionTitle = ""
-    @Published var questionDetail = ""
-    @Published var questionStatus: QuestionStatus = .open
-    @Published var editingTerm: GlossaryEntry?
-    @Published var termName = ""
-    @Published var termMeaning = ""
-    @Published var termScope = ""
-    @Published var tagsText = ""
-    @Published var suggestedTags: [String] = []
-    @Published var knowledgeSection: KnowledgeSection = .questions
-    @Published var showResumeCard = false
-    @Published var isOrganizing = false
-    @Published var featureStatus = ""
-    @Published var responseStartedAt: Date?
-    @Published var lastResponseError: String?
-    @Published var focusComposerToken = UUID()
-    @Published var replyStyle = ReplyStyle(rawValue: UserDefaults.standard.string(forKey: "replyStyle") ?? "detailed") ?? .detailed {
+    var featureSheet: FeatureSheet?
+    var featureDocumentID: UUID?
+    var featureAnchor: SourceAnchor?
+    var editingAnnotation: ReadingAnnotation?
+    var annotationColor: AnnotationColor = .yellow
+    var annotationStyle: ReadingAnnotation.Style = .highlight
+    var annotationBody = ""
+    var editingQuestion: ReadingQuestion?
+    var questionTitle = ""
+    var questionDetail = ""
+    var questionStatus: QuestionStatus = .open
+    var editingTerm: GlossaryEntry?
+    var termName = ""
+    var termMeaning = ""
+    var termScope = ""
+    var tagsText = ""
+    var suggestedTags: [String] = []
+    var knowledgeSection: KnowledgeSection = .questions
+    var showResumeCard = false
+    var isOrganizing = false
+    var featureStatus = ""
+    var responseStartedAt: Date?
+    var lastResponseError: String?
+    var focusComposerToken = UUID()
+    var replyStyle = ReplyStyle(rawValue: UserDefaults.standard.string(forKey: "replyStyle") ?? "detailed") ?? .detailed {
         didSet { UserDefaults.standard.set(replyStyle.rawValue, forKey: "replyStyle") }
     }
     /// Word lookups use the lightest effort the model offers, independent of
     /// the discussion effort, unless the reader turns this off in Settings.
-    @Published var quickLookups = UserDefaults.standard.object(forKey: "quickLookups") as? Bool ?? true {
+    var quickLookups = UserDefaults.standard.object(forKey: "quickLookups") as? Bool ?? true {
         didSet { UserDefaults.standard.set(quickLookups, forKey: "quickLookups") }
     }
     /// Set after the first lookup; later English selections warm the lookup process.
-    var translationUsed = false
-    var featureTask: Task<Void, Never>?
+    @ObservationIgnored var translationUsed = false
+    @ObservationIgnored var featureTask: Task<Void, Never>?
     var annotationUndoHistory: [UUID: [AnnotationChange]] = [:]
     var annotationRedoHistory: [UUID: [AnnotationChange]] = [:]
     let codex = CodexClient()
-    private var subscriptions = Set<AnyCancellable>()
-    private var responseTask: Task<Void, Never>?
-    private var progressTask: Task<Void, Never>?
+    @ObservationIgnored private var subscriptions = Set<AnyCancellable>()
+    @ObservationIgnored private var responseTask: Task<Void, Never>?
+    @ObservationIgnored private var progressTask: Task<Void, Never>?
     private var activeAssistantID: UUID?
     private var noteAnchor: SourceAnchor?
     private var noteAnchors: [SourceAnchor] = []
-    private var lastCheckpoint = Date.distantPast
+    @ObservationIgnored private var lastCheckpoint = Date.distantPast
+    @ObservationIgnored private var pendingStreamText = ""
+    @ObservationIgnored private var streamFlushTask: Task<Void, Never>?
     private var activeDiscussionID: UUID?
-    private var pendingPage: (UUID, Int)?
+    @ObservationIgnored private var pendingPage: (UUID, Int)?
     private var activeDocumentID: UUID?
-    private var restoringContext = false
-    private var drafts = UserDefaults.standard.dictionary(forKey: "readingDrafts") as? [String: String] ?? [:]
-    private var rememberedDiscussions = UserDefaults.standard.dictionary(forKey: "readingDiscussions") as? [String: String] ?? [:]
-    private var indexingTask: Task<Void, Never>?
-    private var draftsSaveTask: Task<Void, Never>?
-    private var searchTask: Task<Void, Never>?
-    private var layoutBeforeFocus = (true, true)
+    @ObservationIgnored private var restoringContext = false
+    @ObservationIgnored private var drafts = UserDefaults.standard.dictionary(forKey: "readingDrafts") as? [String: String] ?? [:]
+    @ObservationIgnored private var rememberedDiscussions = UserDefaults.standard.dictionary(forKey: "readingDiscussions") as? [String: String] ?? [:]
+    @ObservationIgnored private var indexingTask: Task<Void, Never>?
+    @ObservationIgnored private var draftsSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var layoutBeforeFocus = (true, true)
     private var noteDocumentID: UUID?
     private var noteDiscussionID: UUID?
 
@@ -160,13 +163,11 @@ final class AppModel: ObservableObject {
             let customRoot = ProcessInfo.processInfo.environment["INKREAD_LIBRARY_ROOT"].map { URL(fileURLWithPath: $0) }
             let library = try LibraryStore(rootURL: customRoot)
             store = library
-            library.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &subscriptions)
             if let saved = UserDefaults.standard.string(forKey: "lastBookID"), let id = UUID(uuidString: saved), library.books.contains(where: { $0.id == id }) {
                 selectedBookID = id
             } else { selectedBookID = library.books.first?.id }
             restoreSelection()
         } catch { errorMessage = "无法打开本地书库：\(error.localizedDescription)。原有数据未被覆盖。" }
-        codex.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &subscriptions)
         applyCodexPath()
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
             .sink { [weak self] _ in self?.flushBeforeExit() }.store(in: &subscriptions)
@@ -501,6 +502,7 @@ final class AppModel: ObservableObject {
         lastResponseError = nil
         activeDiscussionID = discussion.id
         lastCheckpoint = .distantPast
+        pendingStreamText = ""
         streamingText = ""
         activeAssistantID = assistant.id
         activity = "正在连接本地 Codex…"
@@ -524,8 +526,9 @@ final class AppModel: ObservableObject {
                     model: generationModel, effort: generationEffort,
                     onThread: { _ in }, onDelta: { [weak self] delta in
                         guard let self else { return }
-                        self.streamingText += delta
+                        self.bufferStreamingDelta(delta)
                         if Date().timeIntervalSince(self.lastCheckpoint) > 1 {
+                            self.flushStreamingText()
                             self.lastCheckpoint = Date()
                             self.updateMessage(discussionID: discussionID, messageID: assistant.id,
                                                body: self.streamingText, status: .inProgress)
@@ -539,6 +542,7 @@ final class AppModel: ObservableObject {
                     self.notice = "讨论已自动保存"
                 } else { self.unsavedReply = answer; self.unsavedReplyOrigin = "《\(book.title)》 · \(discussion.title)" }
             } catch {
+                self.flushStreamingText()
                 let partial = self.streamingText
                 let wasCancelled = Task.isCancelled || error is CancellationError
                 let saved = self.updateMessage(discussionID: discussionID, messageID: assistant.id,
@@ -547,8 +551,29 @@ final class AppModel: ObservableObject {
                 if !saved { self.unsavedReply = partial; self.unsavedReplyOrigin = "《\(book.title)》 · \(discussion.title)" }
                 if !wasCancelled { self.lastResponseError = error.localizedDescription }
             }
+            self.streamFlushTask?.cancel(); self.streamFlushTask = nil
+            self.pendingStreamText = ""
             self.streamingText = ""
         }
+    }
+
+    /// Deltas can arrive hundreds of times a second. Publish them at most every
+    /// 50 ms, so the reply is laid out once per batch rather than once per token.
+    private func bufferStreamingDelta(_ delta: String) {
+        pendingStreamText += delta
+        guard streamFlushTask == nil else { return }
+        streamFlushTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            guard !Task.isCancelled else { return }
+            self?.flushStreamingText()
+        }
+    }
+
+    private func flushStreamingText() {
+        streamFlushTask?.cancel(); streamFlushTask = nil
+        guard !pendingStreamText.isEmpty else { return }
+        streamingText += pendingStreamText
+        pendingStreamText = ""
     }
 
     func cancelResponse() { responseTask?.cancel(); featureTask?.cancel(); codex.cancel() }
@@ -693,6 +718,7 @@ final class AppModel: ObservableObject {
         persistDrafts()
         rememberDiscussion()
         flushReadingProgress()
+        flushStreamingText()
         if let discussionID = activeDiscussionID, let messageID = activeAssistantID {
             updateMessage(discussionID: discussionID, messageID: messageID, body: streamingText.isEmpty ? "已停止生成。" : streamingText, status: .interrupted)
         }

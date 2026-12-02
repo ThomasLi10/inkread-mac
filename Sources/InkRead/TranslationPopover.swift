@@ -4,7 +4,7 @@ import AppKit
 /// A lookup stays beside the page; saving it is an explicit action that keeps
 /// the captured source, rather than whichever passage is selected afterwards.
 struct TranslationPopover: View {
-    @ObservedObject var model: AppModel
+    @Bindable var model: AppModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

@@ -4,14 +4,9 @@ import UniformTypeIdentifiers
 import InkReadCore
 
 struct ContentView: View {
-    @ObservedObject var model: AppModel
-    @Environment(\.colorScheme) private var colorScheme
+    @Bindable var model: AppModel
     @State private var navigationWidth: CGFloat = 238
     @State private var inspectorWidth: CGFloat = 420
-    @State private var referenceWidth: CGFloat = 350
-    @State private var referenceHeight: CGFloat = 280
-    @State private var resumePopover = false
-    @State private var selectionGeometry: ReaderSelectionGeometry?
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -19,10 +14,10 @@ struct ContentView: View {
             GeometryReader { geometry in
                 HStack(spacing: 0) {
                     if model.showNavigation {
-                        navigation.frame(width: navigationWidth)
+                        NavigationPane(model: model, searchFocused: $searchFocused).frame(width: navigationWidth)
                         PaneDivider(width: $navigationWidth, limits: 190...300)
                     }
-                    reader.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ReaderPane(model: model).frame(maxWidth: .infinity, maxHeight: .infinity)
                         .layoutPriority(1)
                         .popover(isPresented: Binding(get: { !CommandLine.arguments.contains("--smoke-test") && model.showTranslation },
                             set: { if !$0 { model.closeTranslation() } }), arrowEdge: .trailing) {
@@ -37,7 +32,7 @@ struct ContentView: View {
                 .onChange(of: model.showNavigation) { _, _ in clampInspector(to: geometry.size.width) }
                 .onChange(of: navigationWidth) { _, _ in clampInspector(to: geometry.size.width) }
             }
-            statusBar
+            StatusBar(model: model)
         }
         .background(Color.paper)
         .toolbar { toolbar }
@@ -109,7 +104,66 @@ struct ContentView: View {
         }
     }
 
-    private var navigation: some View {
+    private var commands: [WorkbenchCommand] {
+        var items = [
+            WorkbenchCommand(id: "import", title: "导入 PDF…", subtitle: "打开一本书或论文 Import", systemImage: "plus", shortcut: "⌘O", perform: model.choosePDFs),
+            WorkbenchCommand(id: "search", title: "查找 PDF 原文", subtitle: "全文搜索 Find Search", systemImage: "magnifyingglass", shortcut: "⌘F", perform: model.openPDFSearch),
+            WorkbenchCommand(id: "outline", title: "打开目录", subtitle: "章节导航 Contents Outline", systemImage: "list.bullet.indent", shortcut: "⇧⌘O", perform: model.openOutline),
+            WorkbenchCommand(id: "focus", title: model.focusMode ? "退出专注阅读" : "进入专注阅读", subtitle: "收起两侧面板 Focus", systemImage: "viewfinder", shortcut: "⇧⌘F", perform: model.toggleFocusMode),
+            WorkbenchCommand(id: "library", title: "打开书库", subtitle: "切换书籍 Library", systemImage: "books.vertical", shortcut: nil) { model.showNavigation = true; model.navigationTab = 0 },
+            WorkbenchCommand(id: "inspector", title: "切换讨论与笔记面板", subtitle: "显示或隐藏 Inspector", systemImage: "sidebar.right", shortcut: "⇧⌘B") { model.showInspector.toggle() }
+        ]
+        if model.selectedBook != nil {
+            items += [
+                WorkbenchCommand(id: "discussion", title: "开始新讨论", subtitle: "围绕当前选段或整本书追问 New discussion", systemImage: "bubble.left.and.bubble.right", shortcut: "⌘N") { model.startDiscussion() },
+                WorkbenchCommand(id: "notes", title: "打开本书笔记", subtitle: "查看阅读笔记 Notes", systemImage: "note.text", shortcut: nil) { model.showInspector = true; model.rightTab = 1 },
+                WorkbenchCommand(id: "note", title: "写阅读笔记", subtitle: "保存当前选段或讨论结论", systemImage: "square.and.pencil", shortcut: "⇧⌘S") { model.openNoteEditor() },
+                WorkbenchCommand(id: "fitWidth", title: "PDF 适合宽度", subtitle: "随阅读区域宽度调整 Fit width", systemImage: "arrow.left.and.right", shortcut: "⌘1") { model.performReader(.fitWidth) },
+                WorkbenchCommand(id: "fitPage", title: "PDF 整页显示", subtitle: "Fit page", systemImage: "doc", shortcut: "⌘2") { model.performReader(.fitPage) },
+                WorkbenchCommand(id: "actual", title: "PDF 实际大小", subtitle: "100% Actual size", systemImage: "1.magnifyingglass", shortcut: "⌘0") { model.performReader(.actualSize) },
+                WorkbenchCommand(id: "export", title: "导出本书笔记…", subtitle: "Markdown Export", systemImage: "square.and.arrow.up", shortcut: "⇧⌘E", perform: model.exportNotes)
+            ]
+        }
+        if model.selectedBook != nil {
+            items += [
+                WorkbenchCommand(id: "annotation", title: "为选区添加彩色批注", subtitle: "高亮、下划线、方框 Highlight", systemImage: "highlighter", shortcut: "⇧⌘H") { model.openAnnotationEditor() },
+                WorkbenchCommand(id: "question", title: "添加阅读疑问", subtitle: "保留待理解和待核实的问题 Question", systemImage: "questionmark.circle", shortcut: nil) { model.openQuestionEditor() },
+                WorkbenchCommand(id: "questions", title: "打开疑问队列与续读卡", subtitle: "继续上次阅读 Resume", systemImage: "bookmark", shortcut: nil) { model.openKnowledge(.questions) },
+                WorkbenchCommand(id: "term", title: "收录术语或符号", subtitle: "自己的术语手册 Glossary", systemImage: "character.book.closed", shortcut: nil) { model.openTermEditor() },
+                WorkbenchCommand(id: "translate", title: "翻译选中英文", subtitle: "结合原文语境查词 Translate", systemImage: "character.bubble", shortcut: "⇧⌘T") { model.translateSelection() },
+                WorkbenchCommand(id: "terms", title: "打开术语手册", subtitle: "本书术语与符号定义", systemImage: "text.book.closed", shortcut: nil) { model.openKnowledge(.terms) },
+                WorkbenchCommand(id: "basket", title: "选区加入上下文篮", subtitle: "组合多段文字与图表 Context", systemImage: "tray.and.arrow.down", shortcut: "⇧⌘C") { model.addSelectionToContext() },
+                WorkbenchCommand(id: "pin", title: "固定当前参考页", subtitle: "边读正文边对照 Pin", systemImage: "pin", shortcut: "⇧⌘P") { model.pinSelection() },
+                WorkbenchCommand(id: "tags", title: "修订本书标签", subtitle: "编辑标签或请Codex建议 Tags", systemImage: "tag", shortcut: nil) { model.openTagsEditor() }
+            ]
+        }
+        items += AppearanceMode.allCases.map { mode in WorkbenchCommand(id: "theme-" + mode.rawValue, title: "外观：" + mode.title, subtitle: "Theme Appearance", systemImage: mode.symbol, shortcut: nil) { model.appearanceMode = mode } }
+        return items.filter { !model.isBusy || !["import", "discussion"].contains($0.id) }
+    }
+
+    private func importDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard !model.isBusy else { return false }
+        Task { @MainActor in
+            var urls: [URL] = []
+            for provider in providers {
+                let url: URL? = await withCheckedContinuation { continuation in
+                    _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
+                }
+                if let url { urls.append(url) }
+            }
+            model.importPDFs(urls)
+        }
+        return !providers.isEmpty
+    }
+}
+
+/// Library, outline and search. Its own view, so reading-position updates
+/// that only the outline highlight needs do not rebuild the PDF pane.
+struct NavigationPane: View {
+    @Bindable var model: AppModel
+    var searchFocused: FocusState<Bool>.Binding
+
+    var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 navigationTab("书库", icon: "books.vertical", index: 0)
@@ -124,7 +178,7 @@ struct ContentView: View {
     }
 
     private func navigationTab(_ title: String, icon: String, index: Int) -> some View {
-        Button { model.navigationTab = index; if index == 2 { searchFocused = true } } label: {
+        Button { model.navigationTab = index; if index == 2 { searchFocused.wrappedValue = true } } label: {
             VStack(spacing: 0) {
                 HStack(spacing: 5) { Image(systemName: icon).font(.system(size: 12)); Text(title).font(.system(size: 13, weight: model.navigationTab == index ? .semibold : .regular)) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -222,7 +276,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
-                TextField("查找 PDF 原文", text: $model.pdfSearchQuery).textFieldStyle(.plain).focused($searchFocused)
+                TextField("查找 PDF 原文", text: $model.pdfSearchQuery).textFieldStyle(.plain).focused(searchFocused)
                     .onSubmit { model.performReader(.nextMatch) }
                 if !model.pdfSearchQuery.isEmpty {
                     Button { model.pdfSearchQuery = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }.buttonStyle(.plain).help("清除原文查找")
@@ -255,8 +309,18 @@ struct ContentView: View {
             }
         }
     }
+}
 
-    @ViewBuilder private var reader: some View {
+/// Toolbar, resume card and pinned reference around the main PDF. Page-number
+/// and zoom changes re-render this view; the PDF pane below has its own inputs.
+struct ReaderPane: View {
+    @Bindable var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var referenceWidth: CGFloat = 350
+    @State private var referenceHeight: CGFloat = 280
+    @State private var resumePopover = false
+
+    var body: some View {
         if let book = model.selectedBook, let store = model.store {
             VStack(spacing: 0) {
                 readerToolbar(book)
@@ -277,7 +341,8 @@ struct ContentView: View {
                     let sideBySide = geometry.size.width > 820
                     let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
                     layout {
-                        mainPDF(book, store: store).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        MainPDFPane(model: model, bookID: book.id, url: store.pdfURL(for: book))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         if let anchor = model.pinnedAnchor {
                             if sideBySide {
                                 PaneDivider(width: $referenceWidth, limits: 250...min(550, max(250, geometry.size.width * 0.48)), reversed: true)
@@ -305,37 +370,6 @@ struct ContentView: View {
                     .buttonStyle(.borderedProminent).foregroundStyle(Color.onAccent).disabled(model.isBusy)
                 Text("也可将文件拖入窗口  ·  ⌘O 导入  ·  ⌘K 命令").font(.system(size: 12)).foregroundStyle(.tertiary)
             }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.workbenchCanvas)
-        }
-    }
-
-    private func mainPDF(_ book: Book, store: LibraryStore) -> some View {
-        GeometryReader { viewport in
-            ZStack(alignment: .topLeading) {
-                PDFReaderView(url: store.pdfURL(for: book), captureRegion: model.captureRegion, jump: model.readerJump,
-                              onSelection: model.receiveSelection, onPageChanged: model.recordPage, highlights: sourceHighlights,
-                              nightReading: colorScheme == .dark && model.invertPDFInDarkMode, command: model.readerCommand,
-                              onMetrics: { model.readerMetrics = $0 }, onSearchResults: { model.pdfSearchHits = $0 }, onSearchStatus: { model.pdfSearching = $0 },
-                              onAnnotationClicked: { id in if let item = model.annotations.first(where: { $0.id == id }) { model.openAnnotationEditor(existing: item) } },
-                              activeSelection: model.selection, onSelectionGeometry: { selectionGeometry = $0 },
-                              onSelectionCleared: { model.selection = nil }).id(book.id)
-                if model.captureRegion {
-                    VStack { Label("拖动框选图表或公式", systemImage: "cursorarrow.square").font(.system(size: 13)).padding(.horizontal, 13).padding(.vertical, 9)
-                            .background(.regularMaterial, in: Capsule()).padding(.top, 15); Spacer() }.allowsHitTesting(false)
-                }
-                if let selection = model.selection, let placement = selectionGeometry,
-                   placement.pageIndex == selection.pageIndex, placement.rects == selection.rects,
-                   !model.captureRegion {
-                    let width = min(350, max(0, viewport.size.width - 16))
-                    let height: CGFloat = 44
-                    let rect = placement.bounds
-                    let x = min(max(rect.midX, width / 2 + 8), viewport.size.width - width / 2 - 8)
-                    let below = rect.maxY + 8
-                    let y = below + height <= viewport.size.height - 8 ? below : max(8, rect.minY - height - 8)
-                    selectionBar(selection)
-                        .frame(width: width, height: height)
-                        .offset(x: x - width / 2, y: min(y, max(8, viewport.size.height - height - 8)))
-                }
-            }.onChange(of: book.id) { _, _ in selectionGeometry = nil }
         }
     }
 
@@ -410,6 +444,47 @@ struct ContentView: View {
             WorkbenchIcon("切换专注阅读", symbol: "viewfinder", active: model.focusMode) { model.toggleFocusMode() }
         }.padding(.horizontal, 9).frame(height: 47)
     }
+}
+
+/// The PDF view and its floating selection tools. It depends on the book's
+/// identity and the reader state it draws, not on the saved reading position.
+struct MainPDFPane: View {
+    @Bindable var model: AppModel
+    let bookID: UUID
+    let url: URL
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var selectionGeometry: ReaderSelectionGeometry?
+
+    var body: some View {
+        GeometryReader { viewport in
+            ZStack(alignment: .topLeading) {
+                PDFReaderView(url: url, captureRegion: model.captureRegion, jump: model.readerJump,
+                              onSelection: model.receiveSelection, onPageChanged: model.recordPage, highlights: sourceHighlights,
+                              nightReading: colorScheme == .dark && model.invertPDFInDarkMode, command: model.readerCommand,
+                              onMetrics: { model.readerMetrics = $0 }, onSearchResults: { model.pdfSearchHits = $0 }, onSearchStatus: { model.pdfSearching = $0 },
+                              onAnnotationClicked: { id in if let item = model.annotations.first(where: { $0.id == id }) { model.openAnnotationEditor(existing: item) } },
+                              activeSelection: model.selection, onSelectionGeometry: { selectionGeometry = $0 },
+                              onSelectionCleared: { model.selection = nil }).id(bookID)
+                if model.captureRegion {
+                    VStack { Label("拖动框选图表或公式", systemImage: "cursorarrow.square").font(.system(size: 13)).padding(.horizontal, 13).padding(.vertical, 9)
+                            .background(.regularMaterial, in: Capsule()).padding(.top, 15); Spacer() }.allowsHitTesting(false)
+                }
+                if let selection = model.selection, let placement = selectionGeometry,
+                   placement.pageIndex == selection.pageIndex, placement.rects == selection.rects,
+                   !model.captureRegion {
+                    let width = min(350, max(0, viewport.size.width - 16))
+                    let height: CGFloat = 44
+                    let rect = placement.bounds
+                    let x = min(max(rect.midX, width / 2 + 8), viewport.size.width - width / 2 - 8)
+                    let below = rect.maxY + 8
+                    let y = below + height <= viewport.size.height - 8 ? below : max(8, rect.minY - height - 8)
+                    selectionBar(selection)
+                        .frame(width: width, height: height)
+                        .offset(x: x - width / 2, y: min(y, max(8, viewport.size.height - height - 8)))
+                }
+            }.onChange(of: bookID) { _, _ in selectionGeometry = nil }
+        }
+    }
 
     private func selectionBar(_ selection: ReaderSelection) -> some View {
         ViewThatFits(in: .horizontal) {
@@ -474,8 +549,12 @@ struct ContentView: View {
                             colorHex: $0.color.hex, isRegion: $0.style == .box, style: $0.style)
         }
     }
+}
 
-    private var statusBar: some View {
+struct StatusBar: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
         VStack(spacing: 0) {
             WorkbenchHairline()
             HStack(spacing: 8) {
@@ -491,57 +570,5 @@ struct ContentView: View {
                 Button { model.showCommandPalette = true } label: { Text("⌘ K").font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary) }.buttonStyle(.plain).help("打开命令面板")
             }.padding(.horizontal, 13).frame(height: 24).background(Color.workbenchChrome)
         }
-    }
-
-    private var commands: [WorkbenchCommand] {
-        var items = [
-            WorkbenchCommand(id: "import", title: "导入 PDF…", subtitle: "打开一本书或论文 Import", systemImage: "plus", shortcut: "⌘O", perform: model.choosePDFs),
-            WorkbenchCommand(id: "search", title: "查找 PDF 原文", subtitle: "全文搜索 Find Search", systemImage: "magnifyingglass", shortcut: "⌘F", perform: model.openPDFSearch),
-            WorkbenchCommand(id: "outline", title: "打开目录", subtitle: "章节导航 Contents Outline", systemImage: "list.bullet.indent", shortcut: "⇧⌘O", perform: model.openOutline),
-            WorkbenchCommand(id: "focus", title: model.focusMode ? "退出专注阅读" : "进入专注阅读", subtitle: "收起两侧面板 Focus", systemImage: "viewfinder", shortcut: "⇧⌘F", perform: model.toggleFocusMode),
-            WorkbenchCommand(id: "library", title: "打开书库", subtitle: "切换书籍 Library", systemImage: "books.vertical", shortcut: nil) { model.showNavigation = true; model.navigationTab = 0 },
-            WorkbenchCommand(id: "inspector", title: "切换讨论与笔记面板", subtitle: "显示或隐藏 Inspector", systemImage: "sidebar.right", shortcut: "⇧⌘B") { model.showInspector.toggle() }
-        ]
-        if model.selectedBook != nil {
-            items += [
-                WorkbenchCommand(id: "discussion", title: "开始新讨论", subtitle: "围绕当前选段或整本书追问 New discussion", systemImage: "bubble.left.and.bubble.right", shortcut: "⌘N") { model.startDiscussion() },
-                WorkbenchCommand(id: "notes", title: "打开本书笔记", subtitle: "查看阅读笔记 Notes", systemImage: "note.text", shortcut: nil) { model.showInspector = true; model.rightTab = 1 },
-                WorkbenchCommand(id: "note", title: "写阅读笔记", subtitle: "保存当前选段或讨论结论", systemImage: "square.and.pencil", shortcut: "⇧⌘S") { model.openNoteEditor() },
-                WorkbenchCommand(id: "fitWidth", title: "PDF 适合宽度", subtitle: "随阅读区域宽度调整 Fit width", systemImage: "arrow.left.and.right", shortcut: "⌘1") { model.performReader(.fitWidth) },
-                WorkbenchCommand(id: "fitPage", title: "PDF 整页显示", subtitle: "Fit page", systemImage: "doc", shortcut: "⌘2") { model.performReader(.fitPage) },
-                WorkbenchCommand(id: "actual", title: "PDF 实际大小", subtitle: "100% Actual size", systemImage: "1.magnifyingglass", shortcut: "⌘0") { model.performReader(.actualSize) },
-                WorkbenchCommand(id: "export", title: "导出本书笔记…", subtitle: "Markdown Export", systemImage: "square.and.arrow.up", shortcut: "⇧⌘E", perform: model.exportNotes)
-            ]
-        }
-        if model.selectedBook != nil {
-            items += [
-                WorkbenchCommand(id: "annotation", title: "为选区添加彩色批注", subtitle: "高亮、下划线、方框 Highlight", systemImage: "highlighter", shortcut: "⇧⌘H") { model.openAnnotationEditor() },
-                WorkbenchCommand(id: "question", title: "添加阅读疑问", subtitle: "保留待理解和待核实的问题 Question", systemImage: "questionmark.circle", shortcut: nil) { model.openQuestionEditor() },
-                WorkbenchCommand(id: "questions", title: "打开疑问队列与续读卡", subtitle: "继续上次阅读 Resume", systemImage: "bookmark", shortcut: nil) { model.openKnowledge(.questions) },
-                WorkbenchCommand(id: "term", title: "收录术语或符号", subtitle: "自己的术语手册 Glossary", systemImage: "character.book.closed", shortcut: nil) { model.openTermEditor() },
-                WorkbenchCommand(id: "translate", title: "翻译选中英文", subtitle: "结合原文语境查词 Translate", systemImage: "character.bubble", shortcut: "⇧⌘T") { model.translateSelection() },
-                WorkbenchCommand(id: "terms", title: "打开术语手册", subtitle: "本书术语与符号定义", systemImage: "text.book.closed", shortcut: nil) { model.openKnowledge(.terms) },
-                WorkbenchCommand(id: "basket", title: "选区加入上下文篮", subtitle: "组合多段文字与图表 Context", systemImage: "tray.and.arrow.down", shortcut: "⇧⌘C") { model.addSelectionToContext() },
-                WorkbenchCommand(id: "pin", title: "固定当前参考页", subtitle: "边读正文边对照 Pin", systemImage: "pin", shortcut: "⇧⌘P") { model.pinSelection() },
-                WorkbenchCommand(id: "tags", title: "修订本书标签", subtitle: "编辑标签或请Codex建议 Tags", systemImage: "tag", shortcut: nil) { model.openTagsEditor() }
-            ]
-        }
-        items += AppearanceMode.allCases.map { mode in WorkbenchCommand(id: "theme-" + mode.rawValue, title: "外观：" + mode.title, subtitle: "Theme Appearance", systemImage: mode.symbol, shortcut: nil) { model.appearanceMode = mode } }
-        return items.filter { !model.isBusy || !["import", "discussion"].contains($0.id) }
-    }
-
-    private func importDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard !model.isBusy else { return false }
-        Task { @MainActor in
-            var urls: [URL] = []
-            for provider in providers {
-                let url: URL? = await withCheckedContinuation { continuation in
-                    _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
-                }
-                if let url { urls.append(url) }
-            }
-            model.importPDFs(urls)
-        }
-        return !providers.isEmpty
     }
 }

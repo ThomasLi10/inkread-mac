@@ -1,13 +1,14 @@
 import Foundation
-import Combine
+import Observation
 
 /// A product-owned client of the official Codex stdio protocol. Authentication
 /// remains with Codex; this client never opens its auth files or extracts tokens.
 @MainActor
-public final class CodexClient: ObservableObject {
-    @Published public private(set) var connectionStatus = "尚未连接 Codex"
-    @Published public private(set) var isRunning = false
-    @Published public private(set) var diagnosticLog = ""
+@Observable
+public final class CodexClient {
+    public private(set) var connectionStatus = "尚未连接 Codex"
+    public private(set) var isRunning = false
+    public private(set) var diagnosticLog = ""
     public var executableOverride: String?
 
     private let requestTimeout: TimeInterval
@@ -17,23 +18,23 @@ public final class CodexClient: ObservableObject {
     private let idleTimeout: TimeInterval
     /// Ephemeral threads stay loaded in the server; replace the process periodically.
     private let maximumThreadsPerProcess = 20
-    private var transport: ProcessTransport?
-    private var eventTask: Task<Void, Never>?
-    private var connectTask: Task<Void, Error>?
-    private var catalogTask: Task<[CodexModelDescriptor], Error>?
-    private var idleTask: Task<Void, Never>?
-    private var threadsSinceConnect = 0
-    private var connectionID = UUID()
-    private var initialized = false
-    private var nextRequestID = 0
-    private var pending: [String: PendingRequest] = [:]
-    private var framer = JSONLineFramer()
-    private var stderrLog = RedactedLogBuffer()
-    private var run: RunState?
-    private var disabledMCPConfig: [String: Any] = [:]
+    @ObservationIgnored private var transport: ProcessTransport?
+    @ObservationIgnored private var eventTask: Task<Void, Never>?
+    @ObservationIgnored private var connectTask: Task<Void, Error>?
+    @ObservationIgnored private var catalogTask: Task<[CodexModelDescriptor], Error>?
+    @ObservationIgnored private var idleTask: Task<Void, Never>?
+    @ObservationIgnored private var threadsSinceConnect = 0
+    @ObservationIgnored private var connectionID = UUID()
+    @ObservationIgnored private var initialized = false
+    @ObservationIgnored private var nextRequestID = 0
+    @ObservationIgnored private var pending: [String: PendingRequest] = [:]
+    @ObservationIgnored private var framer = JSONLineFramer()
+    @ObservationIgnored private var stderrLog = RedactedLogBuffer()
+    @ObservationIgnored private var run: RunState?
+    @ObservationIgnored private var disabledMCPConfig: [String: Any] = [:]
     public private(set) var configuredModel: String?
     public private(set) var configuredEffort: String?
-    private var modelCatalog: [CodexModelDescriptor]?
+    @ObservationIgnored private var modelCatalog: [CodexModelDescriptor]?
 
     private struct PendingRequest {
         let continuation: CheckedContinuation<[String: Any], Error>

@@ -4,7 +4,7 @@ import CodexBridge
 /// The same choices are available beside a question and in Settings. Model
 /// capabilities come from the user's installed Codex, including future efforts.
 struct CodexGenerationControls: View {
-    @ObservedObject var model: AppModel
+    @Bindable var model: AppModel
     var settings = false
 
     var body: some View {

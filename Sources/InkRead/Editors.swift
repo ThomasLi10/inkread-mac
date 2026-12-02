@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 struct NoteEditor: View {
-    @ObservedObject var model: AppModel
+    @Bindable var model: AppModel
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
@@ -29,7 +29,7 @@ struct NoteEditor: View {
 }
 
 struct SettingsView: View {
-    @ObservedObject var model: AppModel
+    @Bindable var model: AppModel
     var body: some View {
         Form {
             Section("阅读外观") {

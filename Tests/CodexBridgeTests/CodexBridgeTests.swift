@@ -475,7 +475,6 @@ final class CodexBridgeTests: XCTestCase {
     }
 
     @MainActor
-    @MainActor
     func testTurnTimeoutCountsSilenceNotTotalAnswerTime() async throws {
         let fixture = try FakeServer(mode: "slowStream")
         defer { fixture.remove() }
@@ -531,6 +530,7 @@ final class CodexBridgeTests: XCTestCase {
         XCTAssertEqual(methods.filter { $0 == "model/list" }.count, 1)
     }
 
+    @MainActor
     private func respond(_ client: CodexClient, fixture: FakeServer, threadID: String? = nil, onThread: @escaping (String) -> Void = { _ in }) async throws -> String {
         do {
             return try await client.respond(threadID: threadID, prompt: "test", imageURL: nil, workspaceURL: fixture.workspace, onThread: onThread, onDelta: { _ in }, onActivity: { _ in })

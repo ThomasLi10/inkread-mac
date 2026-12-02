@@ -2,7 +2,7 @@ import SwiftUI
 import InkReadCore
 
 struct KnowledgePanel: View {
-    @ObservedObject var model: AppModel
+    @Bindable var model: AppModel
     @State private var search = ""
     @State private var questionFilter: QuestionStatus?
     @State private var resumeExpanded = false
@@ -193,7 +193,7 @@ struct KnowledgePanel: View {
 }
 
 struct ReadingFeatureEditor: View {
-    @ObservedObject var model: AppModel
+    @Bindable var model: AppModel
     let kind: FeatureSheet
     private var title: String { switch kind { case .annotation: return "彩色批注"; case .question: return "阅读疑问"; case .term: return "术语与符号"; case .tags: return "修订本书标签" } }
     private var canSave: Bool {
@@ -296,7 +296,7 @@ extension Color {
 }
 
 struct ResumePopover: View {
-    @ObservedObject var model: AppModel
+    @Bindable var model: AppModel
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             Label("续读卡", systemImage: "bookmark").font(.system(size: 15, weight: .semibold))
