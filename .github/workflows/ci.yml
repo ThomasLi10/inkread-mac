@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Build (debug)
+        run: swift build
+
+      - name: Test
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee test.log
+
+      - name: Performance baseline
+        if: always()
+        run: |
+          {
+            echo '### Performance baseline'
+            echo
+            echo '```'
+            grep -h 'INKREAD_PERF' test.log || echo 'no INKREAD_PERF lines'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -h 'INKREAD_PERF' test.log || true
+
+      - name: Build app bundle (release)
+        run: ./scripts/build-app.sh
+
+      - name: Archive app
+        run: |
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent "build/墨读.app" "InkRead-${version}-${GITHUB_SHA::7}-macOS-arm64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InkRead-${{ github.sha }}
+          path: InkRead-*-macOS-arm64.zip
+          retention-days: 14
