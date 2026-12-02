@@ -234,7 +234,9 @@ final class AppModel: ObservableObject {
                 for index in 0..<item.numberOfChildren {
                     guard let child = item.child(at: index) else { continue }
                     let page = child.destination?.page.map { pdf.index(for: $0) + 1 }
-                    table += String(repeating: "  ", count: min(depth, 8)) + "- " + (child.label ?? "章节") + (page.map { "（PDF 第 \($0) 页）" } ?? "") + "\n"
+                    let indent = String(repeating: "  ", count: min(depth, 8))
+                    let location = page.map { "（PDF 第 \($0) 页）" } ?? ""
+                    table += "\(indent)- \(child.label ?? "章节")\(location)\n"
                     appendOutline(child, depth: depth + 1)
                 }
             }

@@ -12,10 +12,14 @@ concurrency:
 
 jobs:
   build-test:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Toolchain
         run: |
@@ -35,7 +39,7 @@ jobs:
         if: always()
         run: |
           {
-            echo '### Performance baseline'
+            echo "### Performance baseline (${{ matrix.os }})"
             echo
             echo '```'
             grep -h 'INKREAD_PERF' test.log || echo 'no INKREAD_PERF lines'
@@ -44,14 +48,17 @@ jobs:
           grep -h 'INKREAD_PERF' test.log || true
 
       - name: Build app bundle (release)
+        if: matrix.os == 'macos-26'
         run: ./scripts/build-app.sh
 
       - name: Archive app
+        if: matrix.os == 'macos-26'
         run: |
           version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
           /usr/bin/ditto -c -k --sequesterRsrc --keepParent "build/墨读.app" "InkRead-${version}-${GITHUB_SHA::7}-macOS-arm64.zip"
 
       - uses: actions/upload-artifact@v4
+        if: matrix.os == 'macos-26'
         with:
           name: InkRead-${{ github.sha }}
           path: InkRead-*-macOS-arm64.zip
