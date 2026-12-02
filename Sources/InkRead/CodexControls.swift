@@ -29,6 +29,9 @@ struct CodexGenerationControls: View {
                     Text("应用于下一次讨论、翻译与辅助整理。默认选项使用 Codex 的配置；effort 表示推理投入。")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
+                Toggle("选词翻译使用最低 effort（更快）", isOn: $model.quickLookups)
+                    .font(.system(size: 12.5))
+                    .help("开启后，翻译使用所选模型支持的最低 effort；讨论仍按上面的设置。")
             }
         }
         .onAppear {

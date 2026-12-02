@@ -318,7 +318,7 @@ extension AppModel {
         let generationEffort = selectedCodexEffort.isEmpty ? nil : selectedCodexEffort
         featureTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.codex.shutdown(); self.isOrganizing = false }
+            defer { self.isOrganizing = false }
             do {
                 let reply = try await self.codex.respond(threadID: nil, prompt: prompt, imageURL: anchor?.imageRelativePath.map { store.assetURL(relativePath: $0) }, workspaceURL: store.workspaceURL(for: book),
                     model: generationModel, effort: generationEffort,

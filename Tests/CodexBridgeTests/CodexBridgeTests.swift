@@ -475,6 +475,62 @@ final class CodexBridgeTests: XCTestCase {
     }
 
     @MainActor
+    @MainActor
+    func testTurnTimeoutCountsSilenceNotTotalAnswerTime() async throws {
+        let fixture = try FakeServer(mode: "slowStream")
+        defer { fixture.remove() }
+        // Events arrive every 0.6 s for 2.4 s in total; only a 1 s silence may fail it.
+        let client = CodexClient(executableOverride: fixture.executable.path, requestTimeout: 2, turnTimeout: 1)
+        defer { client.shutdown() }
+        let answer = try await respond(client, fixture: fixture)
+        XCTAssertEqual(answer, "片片片片")
+    }
+
+    @MainActor
+    func testIdleProcessIsReleasedAndTheNextRequestReconnects() async throws {
+        let fixture = try FakeServer(mode: "stream")
+        defer { fixture.remove() }
+        let client = CodexClient(executableOverride: fixture.executable.path, requestTimeout: 2, turnTimeout: 3, idleTimeout: 0.3)
+        defer { client.shutdown() }
+        _ = try await respond(client, fixture: fixture)
+        _ = try await respond(client, fixture: fixture)
+        XCTAssertEqual(try fixture.requests().filter { $0["method"] as? String == "initialize" }.count, 1)
+        try await Task.sleep(nanoseconds: 900_000_000)
+        XCTAssertEqual(client.connectionStatus, "Codex 空闲，已暂时断开")
+        _ = try await respond(client, fixture: fixture)
+        XCTAssertEqual(try fixture.requests().filter { $0["method"] as? String == "initialize" }.count, 2)
+    }
+
+    @MainActor
+    func testQuickLookupsUseTheLightestEffortUnlessOneIsNamed() async throws {
+        let fixture = try FakeServer(mode: "stream")
+        defer { fixture.remove() }
+        let client = CodexClient(executableOverride: fixture.executable.path, requestTimeout: 2, turnTimeout: 3)
+        defer { client.shutdown() }
+        for effort in [nil, "medium"] {
+            _ = try await client.respond(threadID: nil, prompt: "recall", imageURL: nil, workspaceURL: fixture.workspace,
+                                         effort: effort, quickEffort: true, onThread: { _ in }, onDelta: { _ in }, onActivity: { _ in })
+        }
+        let efforts = try fixture.requests().filter { $0["method"] as? String == "turn/start" }
+            .map { ($0["params"] as? [String: Any])?["effort"] as? String }
+        XCTAssertEqual(efforts, ["low", "medium"])
+    }
+
+    @MainActor
+    func testPrewarmLaunchesOnceAndTheRequestReusesItsCatalog() async throws {
+        let fixture = try FakeServer(mode: "stream")
+        defer { fixture.remove() }
+        let client = CodexClient(executableOverride: fixture.executable.path, requestTimeout: 2, turnTimeout: 3)
+        defer { client.shutdown() }
+        client.prewarm(workspaceURL: fixture.workspace)
+        client.prewarm(workspaceURL: fixture.workspace)
+        // The request joins the launch already in flight instead of replacing it.
+        _ = try await respond(client, fixture: fixture)
+        let methods = try fixture.requests().compactMap { $0["method"] as? String }
+        XCTAssertEqual(methods.filter { $0 == "initialize" }.count, 1)
+        XCTAssertEqual(methods.filter { $0 == "model/list" }.count, 1)
+    }
+
     private func respond(_ client: CodexClient, fixture: FakeServer, threadID: String? = nil, onThread: @escaping (String) -> Void = { _ in }) async throws -> String {
         do {
             return try await client.respond(threadID: threadID, prompt: "test", imageURL: nil, workspaceURL: fixture.workspace, onThread: onThread, onDelta: { _ in }, onActivity: { _ in })
@@ -592,6 +648,14 @@ private struct FakeServer {
                     note('item/started',{'threadId':'thread-1','turnId':'turn-1','item':{'type':'agentMessage','id':'answer-1','text':'','phase':'future_answer'}})
                     note('item/agentMessage/delta',{'threadId':'thread-1','turnId':'turn-1','itemId':'answer-1','delta':'兼容'})
                     answer={'type':'agentMessage','id':'answer-1','text':'兼容答案','phase':None}
+                    note('item/completed',{'threadId':'thread-1','turnId':'turn-1','item':answer})
+                    note('turn/completed',{'threadId':'thread-1','turn':{'id':'turn-1','status':'completed','items':[answer]}})
+                    continue
+                if mode=='slowStream':
+                    for _ in range(4):
+                        time.sleep(0.6)
+                        note('item/agentMessage/delta',{'threadId':'thread-1','turnId':'turn-1','itemId':'answer-1','delta':'片'})
+                    answer={'type':'agentMessage','id':'answer-1','text':'片片片片'}
                     note('item/completed',{'threadId':'thread-1','turnId':'turn-1','item':answer})
                     note('turn/completed',{'threadId':'thread-1','turn':{'id':'turn-1','status':'completed','items':[answer]}})
                     continue

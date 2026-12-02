@@ -38,7 +38,7 @@ final class ReadingStoreTests: XCTestCase {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let original = try LibraryStore(rootURL: fixture.root)
-        let book = try original.importPDF(from: fixture.pdf, title: "旧书库", pageCount: 3)
+        let book = try await original.importPDF(from: fixture.pdf, title: "旧书库", pageCount: 3)
         let discussion = Discussion(documentID: book.id, title: "旧讨论", codexThreadID: "legacy-thread",
                                     messages: [ChatMessage(role: .user, body: "旧问题"), ChatMessage(role: .assistant, body: "旧回答")])
         try original.upsert(discussion)
@@ -78,7 +78,7 @@ final class ReadingStoreTests: XCTestCase {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let store = try LibraryStore(rootURL: fixture.root)
-        let book = try store.importPDF(from: fixture.pdf, title: "阅读工作台", pageCount: 4)
+        let book = try await store.importPDF(from: fixture.pdf, title: "阅读工作台", pageCount: 4)
         let anchor = SourceAnchor(documentID: book.id, pageIndex: 2, selectedText: "样本外验证")
         let discussion = Discussion(documentID: book.id, title: "验证讨论", anchor: anchor)
         try store.upsert(discussion)
@@ -126,7 +126,7 @@ final class ReadingStoreTests: XCTestCase {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let store = try LibraryStore(rootURL: fixture.root)
-        let book = try store.importPDF(from: fixture.pdf, title: "上下文快照", pageCount: 2)
+        let book = try await store.importPDF(from: fixture.pdf, title: "上下文快照", pageCount: 2)
         var note = Note(documentID: book.id, title: "来源笔记", body: "第一版原意")
         try store.upsert(note)
         let snapshot = ContextItem(documentID: book.id, title: "第一次提交", body: note.body, noteID: note.id)
@@ -151,7 +151,7 @@ final class ReadingStoreTests: XCTestCase {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let store = try LibraryStore(rootURL: fixture.root)
-        let book = try store.importPDF(from: fixture.pdf, title: "边界检查", pageCount: 2)
+        let book = try await store.importPDF(from: fixture.pdf, title: "边界检查", pageCount: 2)
         let good = SourceAnchor(documentID: book.id, pageIndex: 0)
         XCTAssertThrowsError(try store.upsert(ReadingAnnotation(documentID: UUID(), anchor: good)))
         XCTAssertThrowsError(try store.upsert(ReadingQuestion(documentID: book.id, discussionID: UUID(), title: "无效讨论")))
@@ -183,7 +183,7 @@ final class ReadingStoreTests: XCTestCase {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let store = try LibraryStore(rootURL: fixture.root)
-        let book = try store.importPDF(from: fixture.pdf, title: "原子提交", pageCount: 1)
+        let book = try await store.importPDF(from: fixture.pdf, title: "原子提交", pageCount: 1)
         let anchor = SourceAnchor(documentID: book.id, pageIndex: 0)
         let manifest = fixture.root.appendingPathComponent("manifest.json")
         try FileManager.default.removeItem(at: manifest)
@@ -200,7 +200,7 @@ final class ReadingStoreTests: XCTestCase {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let original = try LibraryStore(rootURL: fixture.root)
-        let book = try original.importPDF(from: fixture.pdf, title: "迁移失败", pageCount: 1)
+        let book = try await original.importPDF(from: fixture.pdf, title: "迁移失败", pageCount: 1)
         let bytes = try writeSchemaOne(at: fixture.root)
         let store = try LibraryStore(rootURL: fixture.root)
         let backup = fixture.root.appendingPathComponent("manifest-v1-backup.json")
@@ -233,7 +233,7 @@ final class ReadingStoreTests: XCTestCase {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let store = try LibraryStore(rootURL: fixture.root)
-        let book = try store.importPDF(from: fixture.pdf, title: "多来源材料", pageCount: 4)
+        let book = try await store.importPDF(from: fixture.pdf, title: "多来源材料", pageCount: 4)
         let primary = SourceAnchor(documentID: book.id, pageIndex: 0, selectedText: "第一段证据")
         let imagePath = try store.saveImage(Data([137, 80, 78, 71]), for: book)
         let additional = SourceAnchor(documentID: book.id, pageIndex: 2, selectedText: "第三页图表证据", imageRelativePath: imagePath)
@@ -292,7 +292,7 @@ final class ReadingStoreTests: XCTestCase {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let original = try LibraryStore(rootURL: fixture.root)
-        let book = try original.importPDF(from: fixture.pdf, title: "中断迁移", pageCount: 1)
+        let book = try await original.importPDF(from: fixture.pdf, title: "中断迁移", pageCount: 1)
         try original.upsert(Discussion(documentID: book.id, messages: [ChatMessage(role: .assistant, body: "已生成片段", status: .inProgress)]))
         let bytes = try writeSchemaOne(at: fixture.root)
         let recovered = try LibraryStore(rootURL: fixture.root)

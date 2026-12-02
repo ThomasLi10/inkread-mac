@@ -17,7 +17,7 @@ final class LibraryStoreTests: XCTestCase {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let store = try LibraryStore(rootURL: fixture.root)
-        var book = try store.importPDF(from: fixture.pdf, title: "因子研究", pageCount: 12)
+        var book = try await store.importPDF(from: fixture.pdf, title: "因子研究", pageCount: 12)
         book.currentPage = 4
         book.tags = ["量化", "待阅读"]
         try store.updateBook(book)
@@ -53,11 +53,11 @@ final class LibraryStoreTests: XCTestCase {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let store = try LibraryStore(rootURL: fixture.root)
-        let first = try store.importPDF(from: fixture.pdf, title: "首次导入", pageCount: 5)
+        let first = try await store.importPDF(from: fixture.pdf, title: "首次导入", pageCount: 5)
         let copiedSource = fixture.directory.appendingPathComponent("renamed.pdf")
         try FileManager.default.copyItem(at: fixture.pdf, to: copiedSource)
         let reopened = try LibraryStore(rootURL: fixture.root)
-        let second = try reopened.importPDF(from: copiedSource, title: "另一个名字", pageCount: 5)
+        let second = try await reopened.importPDF(from: copiedSource, title: "另一个名字", pageCount: 5)
         XCTAssertEqual(first.id, second.id)
         XCTAssertEqual(reopened.books.count, 1)
         XCTAssertEqual(reopened.books.first?.title, "首次导入")
@@ -68,7 +68,7 @@ final class LibraryStoreTests: XCTestCase {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let store = try LibraryStore(rootURL: fixture.root)
-        let book = try store.importPDF(from: fixture.pdf, title: "统计学习", pageCount: 3)
+        let book = try await store.importPDF(from: fixture.pdf, title: "统计学习", pageCount: 3)
         let anchor = SourceAnchor(documentID: book.id, pageIndex: 1, selectedText: "风险的偏差与方差")
         let discussion = Discussion(documentID: book.id, title: "误差分解", anchor: anchor,
                                     messages: [ChatMessage(role: .user, body: "如何理解？"),
@@ -106,7 +106,7 @@ final class LibraryStoreTests: XCTestCase {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let store = try LibraryStore(rootURL: fixture.root)
-        let book = try store.importPDF(from: fixture.pdf, title: "持久化测试", pageCount: 1)
+        let book = try await store.importPDF(from: fixture.pdf, title: "持久化测试", pageCount: 1)
         let manifestURL = fixture.root.appendingPathComponent("manifest.json")
         try FileManager.default.removeItem(at: manifestURL)
         // A directory at the destination forces an atomic-write failure without
@@ -122,7 +122,7 @@ final class LibraryStoreTests: XCTestCase {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let store = try LibraryStore(rootURL: fixture.root)
-        let book = try store.importPDF(from: fixture.pdf, title: "引用测试", pageCount: 1)
+        let book = try await store.importPDF(from: fixture.pdf, title: "引用测试", pageCount: 1)
         XCTAssertThrowsError(try store.upsert(Note(documentID: book.id, discussionID: UUID())))
         let anchor = SourceAnchor(documentID: book.id, pageIndex: 0, imageRelativePath: "../../private.png")
         XCTAssertThrowsError(try store.upsert(Discussion(documentID: book.id, anchor: anchor)))
@@ -136,7 +136,7 @@ final class LibraryStoreTests: XCTestCase {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let store = try LibraryStore(rootURL: fixture.root)
-        let book = try store.importPDF(from: fixture.pdf, title: "恢复测试", pageCount: 1)
+        let book = try await store.importPDF(from: fixture.pdf, title: "恢复测试", pageCount: 1)
         let discussion = Discussion(documentID: book.id, messages: [
             ChatMessage(role: .user, body: "解释这段内容"),
             ChatMessage(role: .assistant, body: "已经生成的片段", status: .inProgress),

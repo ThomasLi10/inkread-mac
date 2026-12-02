@@ -96,9 +96,18 @@ enum ReaderDocumentSearch {
         }
         var matches: [ReaderSearchMatch] = []
         var lastReportedCount = 0
+        let cache = ReaderPageTextCache.shared
+        let key = url.standardizedFileURL
         for pageIndex in 0..<document.pageCount {
             guard !Task.isCancelled else { return }
-            guard let page = document.page(at: pageIndex), let pageString = page.string else { continue }
+            guard let page = document.page(at: pageIndex) else { continue }
+            let pageString: String
+            if let cached = cache.text(for: key, page: pageIndex) { pageString = cached }
+            else {
+                pageString = page.string ?? ""
+                cache.store(pageString, for: key, page: pageIndex)
+            }
+            guard !pageString.isEmpty else { continue }
             let text = pageString as NSString
             var start = 0
             while start < text.length {
@@ -129,5 +138,30 @@ enum ReaderDocumentSearch {
             }
         }
         if matches.isEmpty || matches.count != lastReportedCount { await onBatch(matches) }
+    }
+}
+
+/// Page text extracted once per document and reused by later searches; PDFKit's
+/// text extraction dominates search time on long books. Searches run on detached
+/// tasks, so the small state is guarded by a lock. Only recent books are kept.
+final class ReaderPageTextCache: @unchecked Sendable {
+    static let shared = ReaderPageTextCache()
+    private let lock = NSLock()
+    private var pages: [URL: [Int: String]] = [:]
+    private var recent: [URL] = []
+    private let capacity = 4
+
+    func text(for url: URL, page index: Int) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return pages[url]?[index]
+    }
+
+    func store(_ text: String, for url: URL, page index: Int) {
+        lock.lock(); defer { lock.unlock() }
+        if pages[url] == nil {
+            recent.append(url)
+            if recent.count > capacity { pages.removeValue(forKey: recent.removeFirst()) }
+        }
+        pages[url, default: [:]][index] = text
     }
 }

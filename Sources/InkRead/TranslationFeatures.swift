@@ -42,21 +42,27 @@ extension AppModel {
         let term = translationTerm
         let scope = translationScope
         let model = selectedCodexModel.isEmpty ? nil : selectedCodexModel
-        let effort = selectedCodexEffort.isEmpty ? nil : selectedCodexEffort
+        let quick = quickLookups
+        let effort = quick || selectedCodexEffort.isEmpty ? nil : selectedCodexEffort
         let nearby = String((anchor.surroundingText ?? "").prefix(6000))
         // Keep polysemous words separate by book, page, passage and generation
         // settings. The cache is in-memory only; saving a term remains explicit.
+        let effortKey = quick ? "quick" : effort ?? configuredModelEffort ?? "default"
         let cacheKey = [book.id.uuidString, String(anchor.pageIndex), term, nearby,
-                        model ?? configuredModelName ?? "default", effort ?? configuredModelEffort ?? "default"].joined(separator: "\u{001F}")
+                        model ?? configuredModelName ?? "default", effortKey].joined(separator: "\u{001F}")
         if !bypassCache, let cached = translationCache[cacheKey] {
             translationText = cached; translationCompleted = true; translationActivity = ""; return
         }
         let requestID = UUID(); translationRequestID = requestID
-        // A stopped lookup can still be unwinding its async continuation.
-        // Give the new lookup its own client so an old disconnect cannot stop
-        // a rapid retry, and the old request cannot keep the client busy.
-        let client = CodexClient(executableOverride: codex.executableOverride)
-        translationClient = client
+        translationUsed = true
+        // Reuse the warm lookup process. A stopped lookup can still be unwinding
+        // its async continuation; only then give the new lookup its own client,
+        // so an old disconnect cannot stop a rapid retry.
+        let client: CodexClient
+        if translationClient.isRunning {
+            client = CodexClient(executableOverride: codex.executableOverride)
+            translationClient = client
+        } else { client = translationClient }
         isTranslating = true; translationActivity = "正在结合原文翻译…"
         let input = """
         这是一次英语单词或短语的中文查词请求。请直接给出此处最贴切的中文译法（标注词性，如适用），
@@ -73,14 +79,13 @@ extension AppModel {
         translationTask = Task { [weak self] in
             guard let self else { return }
             defer {
-                client.shutdown()
                 if self.translationRequestID == requestID {
                     self.isTranslating = false; self.translationActivity = ""
                 }
             }
             do {
                 let answer = try await client.respond(threadID: nil, prompt: prompt, imageURL: nil,
-                    workspaceURL: store.workspaceURL(for: book), model: model, effort: effort, onThread: { _ in },
+                    workspaceURL: store.workspaceURL(for: book), model: model, effort: effort, quickEffort: quick, onThread: { _ in },
                     onDelta: { [weak self] delta in
                         guard let self, self.translationRequestID == requestID else { return }
                         self.translationText += delta
@@ -110,7 +115,8 @@ extension AppModel {
         // not clear a newer lookup's result or busy state on its way out.
         translationRequestID = UUID()
         translationTask?.cancel(); translationTask = nil
-        translationClient.shutdown()
+        // Only an unfinished lookup stops the process; an idle one stays warm.
+        if wasRunning || translationClient.isRunning { translationClient.shutdown() }
         isTranslating = false; translationActivity = ""
         if wasRunning { translationCompleted = false; translationError = "翻译已停止，可重新翻译。" }
     }

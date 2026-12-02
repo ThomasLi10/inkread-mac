@@ -11,9 +11,18 @@ public final class CodexClient: ObservableObject {
     public var executableOverride: String?
 
     private let requestTimeout: TimeInterval
+    /// A turn fails only after this long without any event from the server.
     private let turnTimeout: TimeInterval
+    /// A warm process is kept between requests and released after this idle time.
+    private let idleTimeout: TimeInterval
+    /// Ephemeral threads stay loaded in the server; replace the process periodically.
+    private let maximumThreadsPerProcess = 20
     private var transport: ProcessTransport?
     private var eventTask: Task<Void, Never>?
+    private var connectTask: Task<Void, Error>?
+    private var catalogTask: Task<[CodexModelDescriptor], Error>?
+    private var idleTask: Task<Void, Never>?
+    private var threadsSinceConnect = 0
     private var connectionID = UUID()
     private var initialized = false
     private var nextRequestID = 0
@@ -43,6 +52,7 @@ public final class CodexClient: ObservableObject {
         var completion: Result<String, Error>?
         var continuation: CheckedContinuation<String, Error>?
         var timeout: Task<Void, Never>?
+        var lastEvent = Date()
         let delta: (String) -> Void
         let activity: (String) -> Void
 
@@ -52,15 +62,33 @@ public final class CodexClient: ObservableObject {
         }
     }
 
-    public init(executableOverride: String? = nil, requestTimeout: TimeInterval = 30, turnTimeout: TimeInterval = 600) {
+    public init(executableOverride: String? = nil, requestTimeout: TimeInterval = 30, turnTimeout: TimeInterval = 600,
+                idleTimeout: TimeInterval = 300) {
         self.executableOverride = executableOverride
         self.requestTimeout = max(0.05, requestTimeout)
         self.turnTimeout = max(0.05, turnTimeout)
+        self.idleTimeout = max(0.05, idleTimeout)
     }
 
     deinit {
         eventTask?.cancel()
+        idleTask?.cancel()
         transport?.stop()
+    }
+
+    /// Starts the local app-server and reads its model catalog ahead of a request,
+    /// so the next question skips process launch and initialization. It never
+    /// starts a thread; failures stay silent and the real request reports them.
+    public func prewarm(workspaceURL: URL) {
+        guard !isRunning, connectTask == nil, !(initialized && transport?.process.isRunning == true) else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.connect(workspace: workspaceURL)
+                _ = try await self.cachedCatalog()
+                if !self.isRunning { self.scheduleIdleShutdown() }
+            } catch {}
+        }
     }
 
     public static var detectedExecutable: String? {
@@ -79,7 +107,7 @@ public final class CodexClient: ObservableObject {
     /// retained for source compatibility with older callers, never resumed.
     public func respond(
         threadID: String?, prompt: String, imageURL: URL?, imageURLs: [URL] = [], workspaceURL: URL,
-        model: String? = nil, effort: String? = nil,
+        model: String? = nil, effort: String? = nil, quickEffort: Bool = false,
         onThread: @escaping (String) -> Void,
         onDelta: @escaping (String) -> Void,
         onActivity: @escaping (String) -> Void
@@ -89,6 +117,7 @@ public final class CodexClient: ObservableObject {
         let state = RunState(delta: onDelta, activity: onActivity)
         run = state
         isRunning = true
+        cancelIdleShutdown()
         defer {
             state.timeout?.cancel()
             if run?.id == state.id {
@@ -100,7 +129,7 @@ public final class CodexClient: ObservableObject {
             do {
                 try await connect(workspace: workspaceURL)
                 try checkActive(state)
-                let selection = try await resolveModelSelection(model: model, effort: effort)
+                let selection = try await resolveModelSelection(model: model, effort: effort, quick: quickEffort)
                 try checkActive(state)
                 state.activity("正在创建阅读临时会话…")
                 var config = disabledMCPConfig
@@ -137,6 +166,7 @@ public final class CodexClient: ObservableObject {
                     throw CodexBridgeError.protocolFailure("服务端没有采用禁止审批策略")
                 }
                 state.threadID = id
+                threadsSinceConnect += 1
                 onThread(id)
                 try await verifyMCPDisabled(threadID: id)
                 try checkActive(state)
@@ -147,11 +177,22 @@ public final class CodexClient: ObservableObject {
                     if seenImages.insert(path).inserted { input.append(["type": "localImage", "path": path]) }
                 }
                 state.activity("Codex 正在阅读与思考…")
+                // A long answer is fine while events keep arriving; only silence fails it.
+                state.lastEvent = Date()
+                let limit = turnTimeout
                 state.timeout = Task { [weak self, weak state] in
-                    guard let self else { return }
-                    try? await Task.sleep(nanoseconds: Self.nanoseconds(self.turnTimeout))
-                    guard !Task.isCancelled, let state, self.run?.id == state.id else { return }
-                    self.disconnect(error: CodexBridgeError.timedOut("回答"))
+                    var wait = limit
+                    while true {
+                        try? await Task.sleep(nanoseconds: Self.nanoseconds(wait))
+                        guard !Task.isCancelled, let self, let state, self.run?.id == state.id,
+                              state.completion == nil else { return }
+                        let silence = Date().timeIntervalSince(state.lastEvent)
+                        if silence >= limit {
+                            self.disconnect(error: CodexBridgeError.timedOut("回答"))
+                            return
+                        }
+                        wait = limit - silence
+                    }
                 }
                 state.awaitingTurnStart = true
                 var turnParams: [String: Any] = [
@@ -184,6 +225,11 @@ public final class CodexClient: ObservableObject {
                     else { state.continuation = continuation }
                 }
                 connectionStatus = "Codex 已连接"
+                if threadsSinceConnect >= maximumThreadsPerProcess {
+                    disconnect(error: CodexBridgeError.disconnected, updateStatus: false, failRun: false)
+                } else {
+                    scheduleIdleShutdown()
+                }
                 return answer
             } catch {
                 // A failed submission is never retried automatically: replaying it
@@ -206,11 +252,13 @@ public final class CodexClient: ObservableObject {
     public func listModels(workspaceURL: URL) async throws -> [CodexModelDescriptor] {
         guard !isRunning else { throw CodexBridgeError.busy }
         isRunning = true
+        cancelIdleShutdown()
         defer { isRunning = false }
         do {
             try await connect(workspace: workspaceURL)
             let models = try await fetchModelCatalog()
             modelCatalog = models
+            scheduleIdleShutdown()
             return models.filter { !$0.hidden }
         } catch {
             disconnect(error: error)
@@ -274,6 +322,18 @@ public final class CodexClient: ObservableObject {
         }
     }
 
+    /// One catalog per process; a prewarm and a request share a fetch in flight.
+    private func cachedCatalog() async throws -> [CodexModelDescriptor] {
+        if let modelCatalog { return modelCatalog }
+        if let pending = catalogTask { return try await pending.value }
+        let task = Task { try await self.fetchModelCatalog() }
+        catalogTask = task
+        defer { if catalogTask == task { catalogTask = nil } }
+        let models = try await task.value
+        modelCatalog = models
+        return models
+    }
+
     private func fetchModelCatalog() async throws -> [CodexModelDescriptor] {
         var cursor: String?
         var visited = Set<String>()
@@ -306,9 +366,12 @@ public final class CodexClient: ObservableObject {
         return models
     }
 
-    private func resolveModelSelection(model: String?, effort: String?) async throws -> (model: String, effort: String?) {
-        if modelCatalog == nil { modelCatalog = try await fetchModelCatalog() }
-        let entries = modelCatalog ?? []
+    /// Quick requests such as word lookups use the model's lightest advertised
+    /// effort unless the caller names one explicitly.
+    private static let quickEfforts = ["low", "minimal"]
+
+    private func resolveModelSelection(model: String?, effort: String?, quick: Bool = false) async throws -> (model: String, effort: String?) {
+        let entries = try await cachedCatalog()
         let explicitModel = model?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let explicitEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         guard let resolvedModel = explicitModel ?? configuredModel ?? entries.first(where: \.isDefault)?.model else {
@@ -323,6 +386,11 @@ public final class CodexClient: ObservableObject {
         if let candidate = defaultEffort, let entry,
            !entry.supportedReasoningEfforts.contains(where: { $0.reasoningEffort == candidate }) {
             defaultEffort = nil
+        }
+        if quick, explicitEffort == nil, let entry,
+           let light = Self.quickEfforts.first(where: { candidate in
+               entry.supportedReasoningEfforts.contains { $0.reasoningEffort == candidate } }) {
+            defaultEffort = light
         }
         return (entry?.model ?? resolvedModel, explicitEffort ?? defaultEffort ?? entry?.defaultReasoningEffort)
     }
@@ -352,9 +420,37 @@ public final class CodexClient: ObservableObject {
     引用本书时给出页码；区分作者观点、你的推断与用户的结论。不具备的能力请明确说明。
     """
 
+    /// Reuses a live process; concurrent callers (a prewarm and a request) share
+    /// one launch instead of replacing each other's half-initialized process.
     private func connect(workspace: URL) async throws {
         if initialized, transport?.process.isRunning == true { return }
+        if let pending = connectTask { return try await pending.value }
+        let task = Task { try await self.openConnection(workspace: workspace) }
+        connectTask = task
+        defer { if connectTask == task { connectTask = nil } }
+        try await task.value
+    }
+
+    private func scheduleIdleShutdown() {
+        idleTask?.cancel()
+        let generation = connectionID
+        let delay = Self.nanoseconds(idleTimeout)
+        idleTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delay)
+            guard !Task.isCancelled, let self, self.connectionID == generation, !self.isRunning else { return }
+            self.disconnect(error: CodexBridgeError.disconnected, updateStatus: false, failRun: false)
+            self.connectionStatus = "Codex 空闲，已暂时断开"
+        }
+    }
+
+    private func cancelIdleShutdown() {
+        idleTask?.cancel()
+        idleTask = nil
+    }
+
+    private func openConnection(workspace: URL) async throws {
         disconnect(error: CodexBridgeError.disconnected, updateStatus: false, failRun: false)
+        threadsSinceConnect = 0
         let executable = executableOverride.flatMap { $0.isEmpty ? nil : $0 } ?? Self.detectedExecutable
         guard let executable, FileManager.default.isExecutableFile(atPath: executable) else { throw CodexBridgeError.executableNotFound }
         connectionStatus = "正在连接本机 Codex…"
@@ -381,7 +477,8 @@ public final class CodexClient: ObservableObject {
                 self.receive(event)
             }
         }
-        _ = try await request("initialize", params: ["clientInfo": ["name": "inkread", "title": "InkRead", "version": "0.5.3"], "capabilities": ["experimentalApi": false]])
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        _ = try await request("initialize", params: ["clientInfo": ["name": "inkread", "title": "InkRead", "version": version], "capabilities": ["experimentalApi": false]])
         try transport.write(["method": "initialized"])
         // Obtain only configured MCP names, never their credentials. Disable each
         // inherited server at thread scope before starting any model turn.
@@ -478,6 +575,7 @@ public final class CodexClient: ObservableObject {
             guard let state = run, state.completion == nil,
                   let params = message["params"] as? [String: Any],
                   params["threadId"] as? String == state.threadID, state.threadID != nil else { return }
+            state.lastEvent = Date()
             if state.turnID == nil {
                 // Before submission these are resume/history notifications, not
                 // this request's answer. During submission preserve early events
@@ -613,6 +711,7 @@ public final class CodexClient: ObservableObject {
     }
 
     private func disconnect(error: Error, updateStatus: Bool = true, failRun: Bool = true) {
+        cancelIdleShutdown()
         initialized = false
         configuredModel = nil
         configuredEffort = nil

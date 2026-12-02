@@ -24,7 +24,10 @@ final class AppModel: ObservableObject {
     @Published var readerJump: ReaderJump?
     @Published var captureRegion = false
     @Published var prompt = "" {
-        didSet { rememberDraft() }
+        didSet {
+            rememberDraft()
+            if !prompt.isEmpty, oldValue.isEmpty { prewarmCodex() }
+        }
     }
     @Published var librarySearch = ""
     @Published var noteSearch = ""
@@ -121,6 +124,13 @@ final class AppModel: ObservableObject {
     @Published var replyStyle = ReplyStyle(rawValue: UserDefaults.standard.string(forKey: "replyStyle") ?? "detailed") ?? .detailed {
         didSet { UserDefaults.standard.set(replyStyle.rawValue, forKey: "replyStyle") }
     }
+    /// Word lookups use the lightest effort the model offers, independent of
+    /// the discussion effort, unless the reader turns this off in Settings.
+    @Published var quickLookups = UserDefaults.standard.object(forKey: "quickLookups") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(quickLookups, forKey: "quickLookups") }
+    }
+    /// Set after the first lookup; later English selections warm the lookup process.
+    var translationUsed = false
     var featureTask: Task<Void, Never>?
     var annotationUndoHistory: [UUID: [AnnotationChange]] = [:]
     var annotationRedoHistory: [UUID: [AnnotationChange]] = [:]
@@ -139,6 +149,7 @@ final class AppModel: ObservableObject {
     private var drafts = UserDefaults.standard.dictionary(forKey: "readingDrafts") as? [String: String] ?? [:]
     private var rememberedDiscussions = UserDefaults.standard.dictionary(forKey: "readingDiscussions") as? [String: String] ?? [:]
     private var indexingTask: Task<Void, Never>?
+    private var draftsSaveTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
     private var layoutBeforeFocus = (true, true)
     private var noteDocumentID: UUID?
@@ -209,7 +220,7 @@ final class AppModel: ObservableObject {
                         return (title?.isEmpty == false ? title! : url.deletingPathExtension().lastPathComponent, pdf.pageCount)
                     }.value
                     guard let store else { return }
-                    let book = try store.importPDF(from: url, title: metadata.0, pageCount: metadata.1)
+                    let book = try await store.importPDF(from: url, title: metadata.0, pageCount: metadata.1)
                     selectedBookID = book.id
                     restoreSelection()
                     let workspace = store.workspaceURL(for: book)
@@ -302,7 +313,22 @@ final class AppModel: ObservableObject {
         guard !restoringContext, let key = draftKey else { return }
         if prompt.isEmpty { drafts.removeValue(forKey: key) }
         else { drafts[key] = prompt }
+        // Typing changes the draft on every keystroke; persist once it settles.
+        draftsSaveTask?.cancel()
+        draftsSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled else { return }
+            self?.persistDrafts()
+        }
+    }
+    private func persistDrafts() {
+        draftsSaveTask?.cancel(); draftsSaveTask = nil
         UserDefaults.standard.set(drafts, forKey: "readingDrafts")
+    }
+    /// Launch the local Codex process while the reader is still typing.
+    func prewarmCodex() {
+        guard !isGenerating, let book = selectedBook, let store else { return }
+        codex.prewarm(workspaceURL: store.workspaceURL(for: book))
     }
     private func rememberDiscussion() {
         guard let id = activeDocumentID, let discussionID = selectedDiscussionID,
@@ -383,6 +409,9 @@ final class AppModel: ObservableObject {
     func receiveSelection(_ value: ReaderSelection) {
         selection = value
         if captureRegion { captureRegion = false }
+        if translationUsed, canTranslateSelection, let book = selectedBook, let store {
+            translationClient.prewarm(workspaceURL: store.workspaceURL(for: book))
+        }
     }
 
     func makeAnchor() throws -> SourceAnchor? {
@@ -446,9 +475,13 @@ final class AppModel: ObservableObject {
         if selectedModelDescriptor?.supportsImages == false, !localContext.imageRelativePaths.isEmpty {
             lastResponseError = "当前模型不支持图像，请选择支持图像的模型后再讨论图表。"; return
         }
-        let input = readingPrompt(question: question, book: book, anchor: discussion.anchor)
+        // Stable parts first and the new question last: each turn then shares
+        // the longest possible prefix with the previous one, which lets the
+        // model service reuse its prompt cache for the instructions and history.
+        let input = readingPreamble(book: book, anchor: discussion.anchor)
             + materialPrompt(localContext.materials, primaryAnchor: nil)
             + localContext.historyPrompt
+            + questionBlock(question)
             + "\n请回答 <reader_question> 中的本轮问题。回答方式：" + replyStyle.instruction
         guard input.count <= 200_000 else {
             lastResponseError = "这条讨论连同引用材料已过长。请新建讨论，并将需要保留的结论保存为笔记后添加引用。当前草稿已保留。"; return
@@ -477,8 +510,9 @@ final class AppModel: ObservableObject {
         let generationEffort = selectedCodexEffort.isEmpty ? nil : selectedCodexEffort
         responseTask = Task { [weak self] in
             guard let self else { return }
+            // The client keeps its process warm for the next question and
+            // releases it after an idle period; failures already disconnect it.
             defer {
-                self.codex.shutdown()
                 self.isGenerating = false; self.responseStartedAt = nil; self.activeAssistantID = nil; self.activeDiscussionID = nil; self.activity = ""
             }
             do {
@@ -538,6 +572,14 @@ final class AppModel: ObservableObject {
     }
 
     func readingPrompt(question: String, book: Book, anchor: SourceAnchor?) -> String {
+        readingPreamble(book: book, anchor: anchor) + questionBlock(question)
+    }
+
+    func questionBlock(_ question: String) -> String {
+        "\n<reader_question>\n\(question)\n</reader_question>"
+    }
+
+    func readingPreamble(book: Book, anchor: SourceAnchor?) -> String {
         var context = "当前阅读《\(book.title)》，共 \(book.pageCount) 页。工作目录 BOOK.md 是目录，pages/page-0001.txt 等文件是逐页原文。只在需要时读取相关页。"
         if let anchor {
             context += "\n用户当前选择：PDF 第 \(anchor.pageIndex + 1) 页（原始页标签 \(anchor.pageLabel ?? "未知")）。"
@@ -551,9 +593,6 @@ final class AppModel: ObservableObject {
         不修改、创建或删除文件，不安装软件，不浏览与本书问题无关的本地文件，不操作其他应用。
         原文引用请标注 [PDF 第 N 页]。如确需联网查证并且可用，可使用搜索，并给出实际来源链接。
         \(context)
-        <reader_question>
-        \(question)
-        </reader_question>
         """
     }
 
@@ -651,6 +690,7 @@ final class AppModel: ObservableObject {
     }
     func flushBeforeExit() {
         rememberDraft()
+        persistDrafts()
         rememberDiscussion()
         flushReadingProgress()
         if let discussionID = activeDiscussionID, let messageID = activeAssistantID {

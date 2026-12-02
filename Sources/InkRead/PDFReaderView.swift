@@ -607,7 +607,7 @@ final class SelectionPDFView: PDFView {
     fileprivate var flashedPage: PDFPage?
     fileprivate var flashedRects: [NSRect] = []
     private var flashTask: Task<Void, Never>?
-    private var managedHighlights: [(PDFPage, PDFAnnotation)] = []
+    private var managedHighlights: [UUID: (highlight: ReaderHighlight, annotations: [(PDFPage, PDFAnnotation)])] = [:]
     private var managedAnnotationIDs: [ObjectIdentifier: UUID] = [:]
     private var interactionMonitor: Any?
     private var modifierClickMarker: UUID?
@@ -892,50 +892,69 @@ final class SelectionPDFView: PDFView {
     }
 
     func removeManagedHighlights() {
-        for (page, annotation) in managedHighlights { page.removeAnnotation(annotation) }
-        managedHighlights = []
-        managedAnnotationIDs = [:]
+        for id in Array(managedHighlights.keys) { removeManagedHighlight(id) }
     }
 
+    /// Apply only the markers that changed. Editing one marker leaves every other
+    /// annotation, and the page tiles PDFKit rendered for it, untouched.
     func setManagedHighlights(_ highlights: [ReaderHighlight]) {
-        removeManagedHighlights()
-        for highlight in highlights {
-            guard let page = document?.page(at: highlight.pageIndex) else { continue }
-            let style: ReadingAnnotation.Style = highlight.isRegion ? .box : highlight.style
-            let color = NSColor.readerHex(highlight.colorHex)
-                .withAlphaComponent(style == .highlight ? 0.35 : 1)
-            for rect in highlight.rects where rect.width > 0 && rect.height > 0 {
-                let subtype: PDFAnnotationSubtype
-                switch style {
-                case .highlight: subtype = .highlight
-                case .underline: subtype = .underline
-                case .box: subtype = .square
-                }
-                let annotation = PDFAnnotation(bounds: rect.cgRect,
-                    forType: subtype, withProperties: nil)
-                annotation.color = color
-                if style == .box {
-                    annotation.interiorColor = nil
-                    let border = PDFBorder()
-                    border.lineWidth = 1.5
-                    annotation.border = border
-                } else {
-                    // PDFKit's native markup quads use a Z order relative to
-                    // the annotation origin, preserving each selected text line.
-                    annotation.quadrilateralPoints = [
-                        NSValue(point: NSPoint(x: 0, y: rect.height)),
-                        NSValue(point: NSPoint(x: rect.width, y: rect.height)),
-                        NSValue(point: .zero), NSValue(point: NSPoint(x: rect.width, y: 0))
-                    ]
-                }
-                annotation.userName = "InkRead"
-                annotation.setValue(highlight.id.uuidString, forAnnotationKey: .name)
-                page.addAnnotation(annotation)
-                managedHighlights.append((page, annotation))
-                managedAnnotationIDs[ObjectIdentifier(annotation)] = highlight.id
-            }
+        var wanted: [UUID: ReaderHighlight] = [:]
+        for highlight in highlights where wanted[highlight.id] == nil { wanted[highlight.id] = highlight }
+        let stale = managedHighlights.filter { wanted[$0.key] != $0.value.highlight }.map(\.key)
+        for id in stale { removeManagedHighlight(id) }
+        var changed = !stale.isEmpty
+        for highlight in highlights where managedHighlights[highlight.id] == nil {
+            addManagedHighlight(highlight)
+            changed = true
         }
-        needsDisplay = true
+        if changed { needsDisplay = true }
+    }
+
+    private func removeManagedHighlight(_ id: UUID) {
+        guard let entry = managedHighlights.removeValue(forKey: id) else { return }
+        for (page, annotation) in entry.annotations {
+            page.removeAnnotation(annotation)
+            managedAnnotationIDs.removeValue(forKey: ObjectIdentifier(annotation))
+        }
+    }
+
+    private func addManagedHighlight(_ highlight: ReaderHighlight) {
+        var added: [(PDFPage, PDFAnnotation)] = []
+        defer { managedHighlights[highlight.id] = (highlight, added) }
+        guard let page = document?.page(at: highlight.pageIndex) else { return }
+        let style: ReadingAnnotation.Style = highlight.isRegion ? .box : highlight.style
+        let color = NSColor.readerHex(highlight.colorHex)
+            .withAlphaComponent(style == .highlight ? 0.35 : 1)
+        for rect in highlight.rects where rect.width > 0 && rect.height > 0 {
+            let subtype: PDFAnnotationSubtype
+            switch style {
+            case .highlight: subtype = .highlight
+            case .underline: subtype = .underline
+            case .box: subtype = .square
+            }
+            let annotation = PDFAnnotation(bounds: rect.cgRect,
+                forType: subtype, withProperties: nil)
+            annotation.color = color
+            if style == .box {
+                annotation.interiorColor = nil
+                let border = PDFBorder()
+                border.lineWidth = 1.5
+                annotation.border = border
+            } else {
+                // PDFKit's native markup quads use a Z order relative to
+                // the annotation origin, preserving each selected text line.
+                annotation.quadrilateralPoints = [
+                    NSValue(point: NSPoint(x: 0, y: rect.height)),
+                    NSValue(point: NSPoint(x: rect.width, y: rect.height)),
+                    NSValue(point: .zero), NSValue(point: NSPoint(x: rect.width, y: 0))
+                ]
+            }
+            annotation.userName = "InkRead"
+            annotation.setValue(highlight.id.uuidString, forAnnotationKey: .name)
+            page.addAnnotation(annotation)
+            added.append((page, annotation))
+            managedAnnotationIDs[ObjectIdentifier(annotation)] = highlight.id
+        }
     }
 
     /// Render original PDF content, independently of zoom and the capture overlay.

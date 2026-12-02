@@ -138,29 +138,32 @@ public final class LibraryStore: ObservableObject {
         if didRecover { try commit(recovered) }
     }
 
+    /// Hashing and copying a large PDF run off the main thread; only the
+    /// duplicate check and the manifest commit touch published state.
     @discardableResult
-    public func importPDF(from sourceURL: URL, title: String, pageCount: Int) throws -> Book {
+    public func importPDF(from sourceURL: URL, title: String, pageCount: Int) async throws -> Book {
         guard pageCount > 0 else { throw LibraryStoreError.invalidPDF }
-        let digest = try Self.pdfFingerprint(at: sourceURL)
-        if let existing = books.first(where: { manifest.fingerprints[$0.id.uuidString] == digest }) {
-            guard fileManager.fileExists(atPath: pdfURL(for: existing).path) else {
-                throw LibraryStoreError.invalidLibrary("已导入书籍的原始 PDF 丢失，请恢复文件后重试")
-            }
-            return existing
-        }
+        let digest = try await Task.detached(priority: .userInitiated) { try Self.pdfFingerprint(at: sourceURL) }.value
+        if let existing = try existingBook(fingerprint: digest) { return existing }
 
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let book = Book(title: trimmedTitle.isEmpty ? sourceURL.deletingPathExtension().lastPathComponent : trimmedTitle,
                         pageCount: pageCount)
         let directory = bookDirectory(for: book.id)
+        let assets = directory.appendingPathComponent("assets", isDirectory: true)
+        let destination = pdfURL(for: book)
         do {
-            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-            try fileManager.createDirectory(at: workspaceURL(for: book), withIntermediateDirectories: true)
-            try fileManager.createDirectory(at: directory.appendingPathComponent("assets", isDirectory: true),
-                                            withIntermediateDirectories: true)
-            try fileManager.copyItem(at: sourceURL, to: pdfURL(for: book))
-            guard try Self.pdfFingerprint(at: pdfURL(for: book)) == digest else {
-                throw LibraryStoreError.invalidLibrary("导入过程中原 PDF 发生变化，请重新导入")
+            try await Task.detached(priority: .userInitiated) {
+                try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: sourceURL, to: destination)
+                guard try Self.pdfFingerprint(at: destination) == digest else {
+                    throw LibraryStoreError.invalidLibrary("导入过程中原 PDF 发生变化，请重新导入")
+                }
+            }.value
+            // The same contents may have been imported while this copy ran.
+            if let existing = try existingBook(fingerprint: digest) {
+                try? fileManager.removeItem(at: directory)
+                return existing
             }
 
             var next = manifest
@@ -173,6 +176,14 @@ public final class LibraryStore: ObservableObject {
             throw error
         }
         return book
+    }
+
+    private func existingBook(fingerprint digest: String) throws -> Book? {
+        guard let existing = books.first(where: { manifest.fingerprints[$0.id.uuidString] == digest }) else { return nil }
+        guard fileManager.fileExists(atPath: pdfURL(for: existing).path) else {
+            throw LibraryStoreError.invalidLibrary("已导入书籍的原始 PDF 丢失，请恢复文件后重试")
+        }
+        return existing
     }
 
     public func pdfURL(for book: Book) -> URL {
@@ -588,7 +599,7 @@ public final class LibraryStore: ObservableObject {
         }
     }
 
-    private static func pdfFingerprint(at url: URL) throws -> String {
+    nonisolated private static func pdfFingerprint(at url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let prefix = try handle.read(upToCount: 1024) ?? Data()
