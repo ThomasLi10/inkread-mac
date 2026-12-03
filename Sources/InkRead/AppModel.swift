@@ -136,6 +136,9 @@ final class AppModel {
     var ocrStatus: String?
     @ObservationIgnored var ocrTask: Task<Void, Never>?
     @ObservationIgnored var ocrBookID: UUID?
+    @ObservationIgnored var ocrQueue: [(bookID: UUID, manual: Bool)] = []
+    @ObservationIgnored var ocrJobID: UUID?
+    @ObservationIgnored var ocrIsStopping = false
     /// Set after the first lookup; later English selections warm the lookup process.
     @ObservationIgnored var translationUsed = false
     @ObservationIgnored var featureTask: Task<Void, Never>?
@@ -751,7 +754,7 @@ final class AppModel {
         }
         responseTask?.cancel()
         featureTask?.cancel()
-        ocrTask?.cancel()
+        stopOCR()
         closeTranslation()
         modelListTask?.cancel()
         catalogClient.shutdown()

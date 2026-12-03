@@ -8,37 +8,81 @@ extension AppModel {
     /// Recognizes the scanned pages of a book in the background, one book at a
     /// time. Pages already recognized are skipped, so a stopped run resumes.
     func recognizeScannedPages(of book: Book, manual: Bool = false) {
-        guard let store else { return }
-        guard ocrTask == nil else {
-            if manual { notice = ocrBookID == book.id ? "正在识别本书的扫描页" : "正在识别另一本书的扫描页，完成后再试" }
+        guard !ocrIsStopping, let store, store.books.contains(where: { $0.id == book.id }) else { return }
+        if ocrBookID == book.id {
+            if manual { notice = "正在识别本书的扫描页" }
             return
         }
+        if let index = ocrQueue.firstIndex(where: { $0.bookID == book.id }) {
+            if manual {
+                ocrQueue[index].manual = true
+                notice = "本书已在识别队列中，会在前面的书完成后开始"
+            }
+            return
+        }
+        ocrQueue.append((book.id, manual))
+        if manual, ocrTask != nil { notice = "已加入扫描页识别队列，会在前面的书完成后开始" }
+        startNextOCR()
+    }
+
+    private func startNextOCR() {
+        guard !ocrIsStopping, ocrTask == nil, let store else { return }
+        while !ocrQueue.isEmpty {
+            let request = ocrQueue.removeFirst()
+            guard let book = store.books.first(where: { $0.id == request.bookID }) else { continue }
+            startOCR(of: book, manual: request.manual)
+            return
+        }
+    }
+
+    private func startOCR(of book: Book, manual: Bool) {
+        guard let store else { return }
         let pdfURL = store.pdfURL(for: book), directory = store.workspaceURL(for: book)
+        let jobID = UUID()
+        ocrJobID = jobID
         ocrBookID = book.id
         ocrStatus = "正在识别扫描页…"
         let model = self
         ocrTask = Task.detached(priority: .utility) {
             let result = Result {
                 try ScannedPageOCR.run(pdfURL: pdfURL, bookDirectory: directory) { done, total in
-                    Task { @MainActor in if model.ocrTask != nil { model.ocrStatus = "正在识别扫描页 \(done)/\(total)" } }
+                    Task { @MainActor in
+                        guard !model.ocrIsStopping, model.ocrJobID == jobID else { return }
+                        model.ocrStatus = "正在识别扫描页 \(done)/\(total)"
+                    }
                 }
             }
-            await model.finishOCR(of: book, result: result, manual: manual)
+            await model.finishOCR(of: book, jobID: jobID, result: result, manual: manual)
         }
     }
 
-    private func finishOCR(of book: Book, result: Result<Int, Error>, manual: Bool) {
+    private func finishOCR(of book: Book, jobID: UUID, result: Result<Int, Error>, manual: Bool) {
+        guard !ocrIsStopping, ocrJobID == jobID else { return }
         ocrTask = nil
         ocrBookID = nil
+        ocrJobID = nil
         ocrStatus = nil
         switch result {
         case .success(let count) where count > 0:
             notice = "《\(book.title)》已识别 \(count) 个扫描页，可以查找和讨论了"
         case .success:
-            if manual { notice = "本书没有需要识别的扫描页" }
+            if manual { notice = "本书没有待识别的扫描页" }
         case .failure(let error):
             report(error, prefix: "扫描页识别失败")
         }
+        startNextOCR()
+    }
+
+    /// Shutdown is terminal for this model. Invalidate ownership before asking
+    /// the worker to stop so a late completion cannot restart a queued book.
+    func stopOCR() {
+        ocrIsStopping = true
+        ocrQueue.removeAll()
+        ocrJobID = nil
+        ocrTask?.cancel()
+        ocrTask = nil
+        ocrBookID = nil
+        ocrStatus = nil
     }
 
     /// Exports a folder that works anywhere: Markdown with relative links, the
