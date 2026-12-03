@@ -419,7 +419,6 @@ public final class LibraryStore {
             try fileManager.createDirectory(at: imagesURL, withIntermediateDirectories: true)
             for path in images {
                 let source = try checkedAssetURL(relativePath: path)
-                guard fileManager.fileExists(atPath: source.path) else { continue }
                 try fileManager.copyItem(at: source, to: imagesURL.appendingPathComponent((path as NSString).lastPathComponent))
             }
             try Data(text.utf8).write(to: staging.appendingPathComponent(markdownName), options: .atomic)

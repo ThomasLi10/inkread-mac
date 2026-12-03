@@ -157,6 +157,50 @@ final class LibraryStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testExportBundleMissingImageFailsWithoutPublishingOrReplacingAndCanRetry() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let store = try LibraryStore(rootURL: fixture.root)
+        let book = try await store.importPDF(from: fixture.pdf, title: "图片完整性", pageCount: 3)
+        let png = Data([137, 80, 78, 71])
+        let imagePath = try store.saveImage(png, for: book)
+        let imageURL = store.assetURL(relativePath: imagePath)
+        let anchor = SourceAnchor(documentID: book.id, pageIndex: 2, imageRelativePath: imagePath)
+        try store.upsert(Note(documentID: book.id, title: "带图笔记", body: "导出必须带上这张截图", anchors: [anchor]))
+        let previous = fixture.directory.appendingPathComponent("previous-export", isDirectory: true)
+        let markdown = try store.exportBundle(for: book, to: previous, includePDF: true, annotatedPDF: nil)
+        let exportedImage = previous.appendingPathComponent("images").appendingPathComponent(imageURL.lastPathComponent)
+        let previousMarkdown = try Data(contentsOf: markdown)
+        let sentinel = previous.appendingPathComponent("keep.txt")
+        let sentinelBytes = Data("previous complete package".utf8)
+        try sentinelBytes.write(to: sentinel)
+        try FileManager.default.removeItem(at: imageURL)
+
+        let fresh = fixture.directory.appendingPathComponent("new-export", isDirectory: true)
+        XCTAssertThrowsError(try store.exportBundle(for: book, to: fresh, includePDF: true, annotatedPDF: nil))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fresh.path), "a missing image must not publish an incomplete package")
+        XCTAssertThrowsError(try store.exportBundle(for: book, to: previous, includePDF: true,
+                                                   annotatedPDF: nil, replaceExisting: true))
+        XCTAssertEqual(try Data(contentsOf: markdown), previousMarkdown)
+        XCTAssertEqual(try Data(contentsOf: exportedImage), png)
+        XCTAssertEqual(try Data(contentsOf: sentinel), sentinelBytes)
+        var leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.directory.path)
+            .filter { $0.hasPrefix(".inkread-export") }
+        XCTAssertTrue(leftovers.isEmpty, "both failed exports must clean their staging and preserve the previous package")
+
+        try png.write(to: imageURL)
+        let retried = try store.exportBundle(for: book, to: previous, includePDF: true,
+                                             annotatedPDF: nil, replaceExisting: true)
+        XCTAssertEqual(retried, markdown)
+        XCTAssertTrue(try String(contentsOf: retried, encoding: .utf8).contains("images/" + imageURL.lastPathComponent))
+        XCTAssertEqual(try Data(contentsOf: exportedImage), png)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sentinel.path), "restoring the image allows a complete replacement")
+        leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.directory.path)
+            .filter { $0.hasPrefix(".inkread-export") }
+        XCTAssertTrue(leftovers.isEmpty)
+    }
+
+    @MainActor
     func testExportBundleReplacesPreviousFolderAfterPreparingTheNewPackage() async throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
