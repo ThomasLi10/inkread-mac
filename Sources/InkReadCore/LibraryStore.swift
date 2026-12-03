@@ -387,10 +387,12 @@ public final class LibraryStore {
     /// A folder that travels: Markdown with relative links, every image it
     /// shows, and optionally the original PDF and an annotated copy. It is
     /// assembled beside the destination and moved into place only when complete.
+    /// Replacement is opt-in and preserves the previous folder if installation fails.
     @discardableResult
-    public func exportBundle(for book: Book, to folder: URL, includePDF: Bool, annotatedPDF: Data?) throws -> URL {
+    public func exportBundle(for book: Book, to folder: URL, includePDF: Bool, annotatedPDF: Data?,
+                             replaceExisting: Bool = false) throws -> URL {
         guard let current = books.first(where: { $0.id == book.id }) else { throw LibraryStoreError.missingBook(book.id) }
-        guard !fileManager.fileExists(atPath: folder.path) else {
+        guard replaceExisting || !fileManager.fileExists(atPath: folder.path) else {
             throw LibraryStoreError.invalidLibrary("导出位置已有同名文件夹")
         }
         let base = Self.exportFileName(current.title)
@@ -425,12 +427,45 @@ public final class LibraryStore {
             if let annotatedName, let annotatedPDF {
                 try annotatedPDF.write(to: staging.appendingPathComponent(annotatedName), options: .atomic)
             }
-            try fileManager.moveItem(at: staging, to: folder)
+            try Self.installExportBundle(from: staging, to: folder, replaceExisting: replaceExisting, fileManager: fileManager)
         } catch {
             try? fileManager.removeItem(at: staging)
             throw error
         }
         return folder.appendingPathComponent(markdownName)
+    }
+
+    /// Commit a prepared package using same-directory moves. Keep the old folder
+    /// recoverable until installation succeeds, and never delete it after a failed rollback.
+    static func installExportBundle(from staging: URL, to folder: URL, replaceExisting: Bool,
+                                    fileManager: FileManager = .default) throws {
+        defer { try? fileManager.removeItem(at: staging) }
+        guard fileManager.fileExists(atPath: folder.path) else {
+            try fileManager.moveItem(at: staging, to: folder)
+            return
+        }
+        guard replaceExisting else { throw LibraryStoreError.invalidLibrary("导出位置已有同名文件夹") }
+        let backup = folder.deletingLastPathComponent()
+            .appendingPathComponent(".inkread-export-backup-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.moveItem(at: folder, to: backup)
+        do {
+            try fileManager.moveItem(at: staging, to: folder)
+        } catch {
+            let installationError = error
+            do {
+                try fileManager.moveItem(at: backup, to: folder)
+            } catch {
+                throw CocoaError(.fileWriteUnknown, userInfo: [
+                    NSLocalizedDescriptionKey: "导出替换失败，旧文件夹未能自动恢复，已保留在“\(backup.path)”。恢复失败：\(error.localizedDescription)",
+                    NSUnderlyingErrorKey: installationError,
+                    NSFilePathErrorKey: backup.path
+                ])
+            }
+            throw installationError
+        }
+        // The new package is committed. A backup cleanup failure must not report
+        // a failed export after the destination has already been replaced.
+        try? fileManager.removeItem(at: backup)
     }
 
     /// A book title as a file name: no path separators, colons or newlines.

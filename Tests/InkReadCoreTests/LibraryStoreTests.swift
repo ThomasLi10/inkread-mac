@@ -2,6 +2,28 @@ import Foundation
 import XCTest
 @testable import InkReadCore
 
+private final class RejectExportInstallation: FileManager, @unchecked Sendable {
+    private let staging: URL
+    private let destination: URL
+    private(set) var rejectedAfterBackup = false
+
+    init(staging: URL, destination: URL) {
+        self.staging = staging
+        self.destination = destination
+        super.init()
+    }
+
+    override func moveItem(at srcURL: URL, to dstURL: URL) throws {
+        if srcURL == staging, dstURL == destination {
+            let siblings = try contentsOfDirectory(atPath: destination.deletingLastPathComponent().path)
+            rejectedAfterBackup = !fileExists(atPath: destination.path)
+                && siblings.contains { $0.hasPrefix(".inkread-export-backup-") }
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try super.moveItem(at: srcURL, to: dstURL)
+    }
+}
+
 final class LibraryStoreTests: XCTestCase {
     private func makeFixture() throws -> (directory: URL, root: URL, pdf: URL) {
         let directory = FileManager.default.temporaryDirectory
@@ -106,9 +128,79 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("统计学习- 第二版.pdf")), try Data(contentsOf: fixture.pdf))
         XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("统计学习- 第二版-批注.pdf")), Data("annotated".utf8))
         XCTAssertThrowsError(try store.exportBundle(for: book, to: folder, includePDF: false, annotatedPDF: nil),
-                             "an existing folder is never overwritten")
+                             "an existing folder is not overwritten without explicit replacement")
+        XCTAssertEqual(try String(contentsOf: markdownURL, encoding: .utf8), markdown)
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.directory.path).filter { $0.hasPrefix(".inkread-export") }
         XCTAssertTrue(leftovers.isEmpty)
+    }
+
+    @MainActor
+    func testExportBundleBuildFailurePreservesPreviousFolder() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let store = try LibraryStore(rootURL: fixture.root)
+        let book = try await store.importPDF(from: fixture.pdf, title: "导出失败", pageCount: 3)
+        let folder = fixture.directory.appendingPathComponent("previous-export", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let sentinel = folder.appendingPathComponent("keep.txt")
+        let previous = Data("previous complete export".utf8)
+        try previous.write(to: sentinel)
+        try FileManager.default.removeItem(at: store.pdfURL(for: book))
+
+        XCTAssertThrowsError(try store.exportBundle(for: book, to: folder, includePDF: true,
+                                                   annotatedPDF: Data("annotated".utf8), replaceExisting: true))
+        XCTAssertEqual(try Data(contentsOf: sentinel), previous)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["keep.txt"])
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.directory.path)
+            .filter { $0.hasPrefix(".inkread-export") }
+        XCTAssertTrue(leftovers.isEmpty, "failed preparation must not leave staging or move the previous folder")
+    }
+
+    @MainActor
+    func testExportBundleReplacesPreviousFolderAfterPreparingTheNewPackage() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let store = try LibraryStore(rootURL: fixture.root)
+        let book = try await store.importPDF(from: fixture.pdf, title: "完整替换", pageCount: 3)
+        try store.upsert(Note(documentID: book.id, title: "新笔记", body: "完整的新导出内容"))
+        let folder = fixture.directory.appendingPathComponent("previous-export", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let sentinel = folder.appendingPathComponent("old.txt")
+        try Data("old export".utf8).write(to: sentinel)
+
+        let markdown = try store.exportBundle(for: book, to: folder, includePDF: true,
+                                              annotatedPDF: Data("annotated".utf8), replaceExisting: true)
+        XCTAssertTrue(try String(contentsOf: markdown, encoding: .utf8).contains("完整的新导出内容"))
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("完整替换.pdf")), try Data(contentsOf: fixture.pdf))
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("完整替换-批注.pdf")), Data("annotated".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sentinel.path))
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.directory.path)
+            .filter { $0.hasPrefix(".inkread-export") }
+        XCTAssertTrue(leftovers.isEmpty, "successful replacement retires its staging and backup")
+    }
+
+    @MainActor
+    func testExportBundleInstallationFailureRestoresPreviousFolder() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let folder = fixture.directory.appendingPathComponent("previous-export", isDirectory: true)
+        let staging = fixture.directory.appendingPathComponent(".inkread-export-ready", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        let previous = Data("keep the old package".utf8)
+        try previous.write(to: folder.appendingPathComponent("keep.txt"))
+        try Data("new package".utf8).write(to: staging.appendingPathComponent("new.txt"))
+        let manager = RejectExportInstallation(staging: staging, destination: folder)
+
+        XCTAssertThrowsError(try LibraryStore.installExportBundle(from: staging, to: folder,
+                                                                 replaceExisting: true, fileManager: manager))
+        XCTAssertTrue(manager.rejectedAfterBackup, "exercise rollback after the old folder was actually moved aside")
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("keep.txt")), previous)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["keep.txt"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.directory.path)
+            .filter { $0.hasPrefix(".inkread-export") }
+        XCTAssertTrue(leftovers.isEmpty, "installation failure restores the old folder and removes staging")
     }
 
     @MainActor

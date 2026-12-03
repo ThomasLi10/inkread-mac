@@ -111,20 +111,22 @@ extension AppModel {
         notice = "正在导出笔记包…"
         Task {
             do {
-                // The save panel has already confirmed replacing an existing item.
-                if FileManager.default.fileExists(atPath: folder.path) {
-                    try FileManager.default.trashItem(at: folder, resultingItemURL: nil)
-                }
                 var annotated: Data?
                 if includeAnnotated {
                     annotated = await Task.detached(priority: .userInitiated) {
                         AnnotatedPDFExport.data(source: source, annotations: marks, notes: bookNotes)
                     }.value
                 }
-                let markdown = try store.exportBundle(for: book, to: folder, includePDF: includeOriginal, annotatedPDF: annotated)
+                // The save panel confirms replacement; Core keeps the previous
+                // folder intact until the new package is ready to install.
+                let markdown = try store.exportBundle(for: book, to: folder, includePDF: includeOriginal,
+                                                      annotatedPDF: annotated, replaceExisting: true)
                 notice = includeAnnotated && annotated == nil ? "已导出笔记包；这本 PDF 无法生成带批注的副本" : "已导出笔记包"
                 NSWorkspace.shared.activateFileViewerSelecting([markdown])
-            } catch { report(error, prefix: "导出失败") }
+            } catch {
+                notice = ""
+                report(error, prefix: "导出失败")
+            }
         }
     }
 
