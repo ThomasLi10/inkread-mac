@@ -87,8 +87,12 @@ public final class CodexClient {
             do {
                 try await self.connect(workspace: workspaceURL)
                 _ = try await self.cachedCatalog()
-                if !self.isRunning { self.scheduleIdleShutdown() }
             } catch {}
+            // A failed catalog fetch can still leave a live server behind.
+            // An active request sharing the prewarm owns its own cleanup.
+            if !self.isRunning, self.transport?.process.isRunning == true {
+                self.scheduleIdleShutdown()
+            }
         }
     }
 

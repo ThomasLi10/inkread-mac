@@ -550,6 +550,46 @@ final class CodexBridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testFailedPrewarmReleasesTheIdleProcessAndRetriesItsCatalog() async throws {
+        let fixture = try FakeServer(mode: "catalogMalformed")
+        defer { fixture.remove() }
+        let client = CodexClient(executableOverride: fixture.executable.path, requestTimeout: 2,
+                                 turnTimeout: 3, idleTimeout: 0.1)
+        defer { client.shutdown() }
+        let idleStatus = "Codex 空闲，已暂时断开"
+
+        func methods() -> [String] {
+            ((try? fixture.requests()) ?? []).compactMap { $0["method"] as? String }
+        }
+        func waitForIdle(afterCatalogs count: Int) async throws -> Bool {
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: .seconds(3))
+            while clock.now < deadline {
+                if client.connectionStatus == idleStatus,
+                   methods().filter({ $0 == "model/list" }).count == count { return true }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            return client.connectionStatus == idleStatus
+                && methods().filter({ $0 == "model/list" }).count == count
+        }
+
+        client.prewarm(workspaceURL: fixture.workspace)
+        let firstReleased = try await waitForIdle(afterCatalogs: 1)
+        XCTAssertTrue(firstReleased, "A failed catalog fetch must still release its idle process")
+        guard firstReleased else { return }
+        XCTAssertFalse(client.isRunning)
+
+        client.prewarm(workspaceURL: fixture.workspace)
+        let secondReleased = try await waitForIdle(afterCatalogs: 2)
+        XCTAssertTrue(secondReleased, "Prewarming again must launch and fetch the catalog again")
+        XCTAssertFalse(client.isRunning)
+        let requests = methods()
+        XCTAssertEqual(requests.filter { $0 == "initialize" }.count, 2)
+        XCTAssertEqual(requests.filter { $0 == "model/list" }.count, 2)
+        XCTAssertFalse(requests.contains { ["thread/start", "thread/resume", "turn/start"].contains($0) })
+    }
+
+    @MainActor
     private func respond(_ client: CodexClient, fixture: FakeServer, threadID: String? = nil, onThread: @escaping (String) -> Void = { _ in }) async throws -> String {
         do {
             return try await client.respond(threadID: threadID, prompt: "test", imageURL: nil, workspaceURL: fixture.workspace, onThread: onThread, onDelta: { _ in }, onActivity: { _ in })
