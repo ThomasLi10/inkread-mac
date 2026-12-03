@@ -71,36 +71,52 @@ public enum ScannedPageOCR {
         return try? JSONDecoder().decode([OCRLine].self, from: data)
     }
 
-    /// Recognizes every scanned page of a book that has no stored result yet,
-    /// so an interrupted run resumes where it stopped. Checks cancellation
-    /// between pages and reports (done, total) after each one.
+    /// Recognizes missing or damaged page results and repairs their derived text
+    /// from valid cached lines, so interrupted writes can resume without repeating
+    /// OCR. Returns the number of recognized or repaired pages.
     @discardableResult
     public static func run(pdfURL: URL, bookDirectory: URL,
                            progress: @Sendable (Int, Int) -> Void = { _, _ in }) throws -> Int {
         guard let document = PDFDocument(url: pdfURL), !document.isLocked else { return 0 }
+        let pagesDirectory = bookDirectory.appendingPathComponent("pages", isDirectory: true)
+        func pageTextURL(_ index: Int) -> URL {
+            pagesDirectory.appendingPathComponent(String(format: "page-%04d.txt", index + 1))
+        }
         let pending = (0..<document.pageCount).filter { index in
             guard let page = document.page(at: index), needsOCR(page) else { return false }
-            return !FileManager.default.fileExists(atPath: linesURL(bookDirectory: bookDirectory, pageIndex: index).path)
+            guard let lines = loadLines(bookDirectory: bookDirectory, pageIndex: index) else { return true }
+            let existing = try? String(contentsOf: pageTextURL(index), encoding: .utf8)
+            return existing != pageText(lines, page: page, pageIndex: index)
         }
         guard !pending.isEmpty else { return 0 }
         try FileManager.default.createDirectory(at: bookDirectory.appendingPathComponent("ocr", isDirectory: true),
                                                 withIntermediateDirectories: true)
-        let pagesDirectory = bookDirectory.appendingPathComponent("pages", isDirectory: true)
         try FileManager.default.createDirectory(at: pagesDirectory, withIntermediateDirectories: true)
         var done = 0
         for index in pending {
             if Task.isCancelled { break }
             guard let page = document.page(at: index) else { continue }
-            let lines = try recognize(page: page)
-            let encoded = try JSONEncoder().encode(lines)
-            try encoded.write(to: linesURL(bookDirectory: bookDirectory, pageIndex: index), options: .atomic)
-            let header = "PDF 第 \(index + 1) 页；原始页标签：\(page.label ?? String(index + 1))（扫描页，文字由 OCR 识别，可能有误）"
-            let body = lines.isEmpty ? "本页没有识别到文字。请使用用户提供的页面截图。" : lines.map(\.text).joined(separator: "\n")
-            try (header + "\n\n" + body).write(to: pagesDirectory.appendingPathComponent(String(format: "page-%04d.txt", index + 1)),
-                                               atomically: true, encoding: .utf8)
+            let lines: [OCRLine]
+            if let cached = loadLines(bookDirectory: bookDirectory, pageIndex: index) {
+                lines = cached
+            } else {
+                lines = try recognize(page: page)
+                // Keep the expensive recognition as a reusable checkpoint. If
+                // the following text write fails, retry can repair it from here.
+                let encoded = try JSONEncoder().encode(lines)
+                try encoded.write(to: linesURL(bookDirectory: bookDirectory, pageIndex: index), options: .atomic)
+            }
+            try pageText(lines, page: page, pageIndex: index)
+                .write(to: pageTextURL(index), atomically: true, encoding: .utf8)
             done += 1
             progress(done, pending.count)
         }
         return done
+    }
+
+    private static func pageText(_ lines: [OCRLine], page: PDFPage, pageIndex: Int) -> String {
+        let header = "PDF 第 \(pageIndex + 1) 页；原始页标签：\(page.label ?? String(pageIndex + 1))（扫描页，文字由 OCR 识别，可能有误）"
+        let body = lines.isEmpty ? "本页没有识别到文字。请使用用户提供的页面截图。" : lines.map(\.text).joined(separator: "\n")
+        return header + "\n\n" + body
     }
 }

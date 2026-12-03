@@ -72,4 +72,46 @@ final class PDFProcessingTests: XCTestCase {
         XCTAssertTrue(text.contains("OCR 识别") && text.contains("InkRead"))
         XCTAssertEqual(try ScannedPageOCR.run(pdfURL: source, bookDirectory: directory), 0, "finished pages are skipped")
     }
+
+    func testOCRRetryRepairsMissingTextWriteFailuresAndDamagedJSON() throws {
+        let source = try scannedPDF(text: "InkRead OCR recovery")
+        let json = ScannedPageOCR.linesURL(bookDirectory: directory, pageIndex: 0)
+        let text = directory.appendingPathComponent("pages/page-0001.txt")
+        try FileManager.default.createDirectory(at: json.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let cached = [OCRLine(text: "Cached recovery sentinel", rect: PageRect(x: 60, y: 120, width: 500, height: 100))]
+        let encoded = try JSONEncoder().encode(cached)
+        try encoded.write(to: json, options: .atomic)
+
+        XCTAssertEqual(try ScannedPageOCR.run(pdfURL: source, bookDirectory: directory), 1)
+        XCTAssertTrue(try String(contentsOf: text, encoding: .utf8).contains("Cached recovery sentinel"),
+                      "missing text is rebuilt from the cache, not recognized again from the image")
+        XCTAssertEqual(try Data(contentsOf: json), encoded, "repair preserves the cached lines")
+
+        try FileManager.default.removeItem(at: text)
+        try FileManager.default.createDirectory(at: text, withIntermediateDirectories: true)
+        try Data("block the derived text write".utf8).write(to: text.appendingPathComponent("block.txt"))
+        XCTAssertThrowsError(try ScannedPageOCR.run(pdfURL: source, bookDirectory: directory))
+        XCTAssertEqual(try Data(contentsOf: json), encoded, "a failed text write keeps the reusable checkpoint")
+        try FileManager.default.removeItem(at: text)
+        XCTAssertEqual(try ScannedPageOCR.run(pdfURL: source, bookDirectory: directory), 1)
+        XCTAssertTrue(try String(contentsOf: text, encoding: .utf8).contains("Cached recovery sentinel"))
+
+        try Data("{ corrupt JSON".utf8).write(to: json, options: .atomic)
+        XCTAssertNil(ScannedPageOCR.loadLines(bookDirectory: directory, pageIndex: 0))
+        XCTAssertEqual(try ScannedPageOCR.run(pdfURL: source, bookDirectory: directory), 1)
+        let recovered = try XCTUnwrap(ScannedPageOCR.loadLines(bookDirectory: directory, pageIndex: 0))
+        XCTAssertTrue(recovered.map(\.text).joined(separator: " ").contains("InkRead"),
+                      "damaged JSON triggers actual recognition of the source image")
+        XCTAssertTrue(try String(contentsOf: text, encoding: .utf8).contains("InkRead"),
+                      "the stale derived text is replaced after recognizing the source")
+        XCTAssertEqual(try ScannedPageOCR.run(pdfURL: source, bookDirectory: directory), 0)
+
+        try JSONEncoder().encode([OCRLine]()).write(to: json, options: .atomic)
+        try FileManager.default.removeItem(at: text)
+        XCTAssertEqual(try ScannedPageOCR.run(pdfURL: source, bookDirectory: directory), 1)
+        XCTAssertEqual(ScannedPageOCR.loadLines(bookDirectory: directory, pageIndex: 0), [],
+                       "an empty but valid result is reusable and does not trigger recognition")
+        XCTAssertTrue(try String(contentsOf: text, encoding: .utf8).contains("本页没有识别到文字"))
+        XCTAssertEqual(try ScannedPageOCR.run(pdfURL: source, bookDirectory: directory), 0)
+    }
 }
