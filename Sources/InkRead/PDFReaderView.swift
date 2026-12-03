@@ -309,6 +309,8 @@ struct PDFReaderView: NSViewRepresentable {
 
         func perform(_ command: ReaderCommand) {
             guard let reader else { return }
+            // SwiftUI menu commands can bypass PDFView.keyDown.
+            reader.closeLinkPreview()
             switch command.action {
             case .zoomIn:
                 zoomMode = .manual
@@ -525,6 +527,7 @@ struct PDFReaderView: NSViewRepresentable {
 
         func performJump(_ jump: ReaderJump) {
             guard let reader, let page = reader.document?.page(at: jump.pageIndex) else { return }
+            reader.closeLinkPreview()
             suppressesSelection = true
             selectionTask?.cancel()
             reader.clearSelection()
